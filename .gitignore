@@ -73,3 +73,9 @@ yarn-error.log
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
+
+# Generated Android JS bundle
+android/app/src/main/assets/index.android.bundle
+
+# Local Claude files
+.claude/

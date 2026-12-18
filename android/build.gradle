@@ -15,7 +15,18 @@ buildscript {
         classpath("com.android.tools.build:gradle")
         classpath("com.facebook.react:react-native-gradle-plugin")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
+        classpath("com.google.gms:google-services:4.4.4")
     }
 }
 
 apply plugin: "com.facebook.react.rootproject"
+
+// Some libraries (react-native-image-picker) pin an older compileSdk, but
+// React Native's own dependencies need the one set above. Use ours for all.
+subprojects { subproject ->
+    subproject.plugins.withId("com.android.library") {
+        subproject.androidComponents.finalizeDsl { android ->
+            android.compileSdk = rootProject.ext.compileSdkVersion
+        }
+    }
+}
