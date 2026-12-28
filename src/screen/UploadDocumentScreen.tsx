@@ -65,6 +65,11 @@ const UploadDocumentScreen = ({
   const [isUploading, setIsUploading] = useState(false);
 
   const type = types.find(item => item.code === typeCode);
+  /** Photos of the car and of you: the camera or the gallery, never a PDF. */
+  const photoOnly = type?.photoOnly ?? false;
+  const sources = photoOnly
+    ? SOURCES.filter(source => source.key !== 'pdf')
+    : SOURCES;
   const isImage = file?.mime.startsWith('image/');
 
   const choose = async (source: PickSource) => {
@@ -89,7 +94,11 @@ const UploadDocumentScreen = ({
       return;
     }
     if (!file) {
-      setError('Please take a photo or choose a file.');
+      setError(
+        photoOnly
+          ? 'Please take or choose a photo.'
+          : 'Please take a photo or choose a file.',
+      );
       return;
     }
     setError('');
@@ -99,6 +108,7 @@ const UploadDocumentScreen = ({
       number: type.number ? number : undefined,
       expiresOn: type.expires ? expiresOn ?? undefined : undefined,
       file,
+      photoOnly,
     });
     setIsUploading(false);
     if (result.ok) {
@@ -132,6 +142,9 @@ const UploadDocumentScreen = ({
                     selected={item.code === typeCode}
                     onPress={() => {
                       setTypeCode(item.code);
+                      if (item.photoOnly && !isImage) {
+                        setFile(null);
+                      }
                       setError('');
                     }}
                   />
@@ -172,7 +185,7 @@ const UploadDocumentScreen = ({
           ) : null}
 
           <EnterView fromY={18} delay={120} style={styles.section}>
-            <SectionTitle>FILE</SectionTitle>
+            <SectionTitle>{photoOnly ? 'PHOTO' : 'FILE'}</SectionTitle>
             {file ? (
               <EnterView key={file.uri} fromY={10}>
                 <Card style={styles.preview}>
@@ -199,7 +212,7 @@ const UploadDocumentScreen = ({
               </EnterView>
             ) : null}
             <View style={styles.sources}>
-              {SOURCES.map(source => (
+              {sources.map(source => (
                 <PressScale
                   key={source.key}
                   style={styles.source}
@@ -217,7 +230,13 @@ const UploadDocumentScreen = ({
 
           <PrimaryButton
             tone="gold"
-            label={file ? 'Upload' : 'Choose a file first'}
+            label={
+              file
+                ? 'Upload'
+                : photoOnly
+                ? 'Choose a photo first'
+                : 'Choose a file first'
+            }
             loading={isUploading}
             disabled={!file || !type}
             onPress={handleUpload}

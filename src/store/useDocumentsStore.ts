@@ -17,32 +17,48 @@ export type VehicleType = {
   photoUrl: string | null;
   passengers: number;
   suitcases: number;
+  /** What this type has inside: the start for a new car. */
+  facilities?: string[];
 };
 
 const UPLOAD_TIMEOUT_MS = 90000;
 
 /** Text for an upload, car or document error, from its API code. */
-export const describeFileError = (err: unknown, fallback: string): string => {
+export const describeFileError = (
+  err: unknown,
+  fallback: string,
+  /** The upload was a photo (types[].photoOnly), not a paper. */
+  photo = false,
+): string => {
   if (!(err instanceof ApiError)) {
     return err instanceof Error && err.message ? err.message : fallback;
   }
   switch (err.code) {
     case 'file_too_big': {
       const limit = Number(err.details?.limitMb);
+      if (photo) {
+        return Number.isFinite(limit)
+          ? `The photo is too big. The limit is ${limit} MB.`
+          : 'The photo is too big. Please choose a smaller one.';
+      }
       return Number.isFinite(limit)
         ? `This file is too big. The limit is ${limit} MB.`
         : 'This file is too big. Please choose a smaller one.';
     }
     case 'file_type_not_allowed':
-      return 'Please choose a photo (JPG, PNG, WebP) or a PDF.';
+      return photo
+        ? 'Please choose a photo (JPG or PNG).'
+        : 'Please choose a photo (JPG, PNG, WebP) or a PDF.';
     case 'expiry_required':
       return 'Please choose the expiry date.';
     case 'already_expired':
       return 'This document has already expired. Please upload a valid one.';
     case 'image_damaged':
-      return 'This picture could not be read. Please take it again.';
+      return 'This photo cannot be opened. Try another one.';
     case 'upload_interrupted':
-      return 'The upload was interrupted. Please try again.';
+      return 'The upload stopped. Try again.';
+    case 'facility_unknown':
+      return 'The office changed the list of facilities. Please check it and save again.';
     case 'plate_taken':
       return 'A car with this plate is already registered.';
     case 'vehicle_type_invalid':
@@ -56,12 +72,19 @@ export const describeFileError = (err: unknown, fallback: string): string => {
   }
 };
 
-const failure = (err: unknown, fallback: string): ActionResult => ({
+const failure = (
+  err: unknown,
+  fallback: string,
+  photo = false,
+): ActionResult => ({
   ok: false,
   code: err instanceof ApiError ? err.code ?? null : null,
-  message: describeFileError(err, fallback),
+  message: describeFileError(err, fallback, photo),
   details: err instanceof ApiError ? err.details : null,
 });
+
+const isFacilityUnknown = (err: unknown) =>
+  err instanceof ApiError && err.code === 'facility_unknown';
 
 /** The picked file's bytes, sent as the request body. */
 export const uploadFile = async (endpoint: string, input: UploadInput) => {
@@ -90,6 +113,8 @@ type DocumentsStoreState = {
   /** false = a team member: only the car their Lead gave them, read only. */
   canAddCars: boolean;
   carDocumentTypes: DocumentType[];
+  /** What a car can have inside (the office's list); empty = hide it. */
+  facilityOptions: string[];
   isLoadingCars: boolean;
   carsLoaded: boolean;
   carsError: string | null;
@@ -124,6 +149,7 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
   defaultCarId: null,
   canAddCars: true,
   carDocumentTypes: [],
+  facilityOptions: [],
   isLoadingCars: false,
   carsLoaded: false,
   carsError: null,
@@ -161,7 +187,7 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
       await get().fetchDocuments();
       return { ok: true };
     } catch (err: unknown) {
-      return failure(err, 'Could not upload the document.');
+      return failure(err, 'Could not upload the document.', input.photoOnly);
     }
   },
 
@@ -182,6 +208,7 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
         data: CarWithDocuments[];
         defaultCarId: string | null;
         canAddCars?: boolean;
+        facilityOptions?: string[];
         types: DocumentType[];
       }>(ENDPOINTS.ME.CARS);
       set({
@@ -189,6 +216,7 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
         defaultCarId: response.defaultCarId,
         canAddCars: response.canAddCars ?? true,
         carDocumentTypes: response.types,
+        facilityOptions: response.facilityOptions ?? [],
         isLoadingCars: false,
         carsLoaded: true,
       });
@@ -207,6 +235,9 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
       await get().fetchCars();
       return { ok: true };
     } catch (err: unknown) {
+      if (isFacilityUnknown(err)) {
+        await get().fetchCars();
+      }
       return failure(err, 'Could not add the car.');
     }
   },
@@ -217,6 +248,9 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
       await get().fetchCars();
       return { ok: true };
     } catch (err: unknown) {
+      if (isFacilityUnknown(err)) {
+        await get().fetchCars();
+      }
       return failure(err, 'Could not save the car.');
     }
   },
@@ -249,7 +283,7 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
       await get().fetchCars();
       return { ok: true };
     } catch (err: unknown) {
-      return failure(err, 'Could not upload the document.');
+      return failure(err, 'Could not upload the document.', input.photoOnly);
     }
   },
 
@@ -282,6 +316,7 @@ export const useDocumentsStore = create<DocumentsStoreState>((set, get) => ({
       defaultCarId: null,
       canAddCars: true,
       carDocumentTypes: [],
+      facilityOptions: [],
       carsLoaded: false,
     }),
 }));

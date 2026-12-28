@@ -44,6 +44,7 @@ import TeamJobScreen from './TeamJobScreen';
 import TeamMemberScreen from './TeamMemberScreen';
 import TeamScreen, { TeamSection } from './TeamScreen';
 import { Pop, Recede } from './motion';
+import ProfilePhotoScreen from './ProfilePhotoScreen';
 import { EnterView, PageTransition, useBackHandler } from './ui';
 import WalletScreen from './wallet/WalletScreen';
 import { WalletIcon } from './wallet/walletParts';
@@ -585,6 +586,9 @@ const BottomTabScreen = () => {
         ) : null}
       </PageTransition>
 
+      <PageTransition visible={page === 'photo'} onBack={closePage}>
+        {page === 'photo' ? <ProfilePhotoScreen onBack={closePage} /> : null}
+      </PageTransition>
       <PageTransition visible={page === 'documents'} onBack={closePage}>
         <DocumentsScreen onBack={closePage} />
       </PageTransition>

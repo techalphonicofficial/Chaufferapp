@@ -10,8 +10,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CarInput, CarWithDocuments, useDocumentsStore } from '../store';
+import { FacilityPicker } from './facilities';
 import { Card, Field, SectionTitle } from './parts';
 import {
+  Button,
   COLORS,
   EnterView,
   ErrorCard,
@@ -26,6 +28,9 @@ import {
 const MAX_YEAR = 2027;
 const MIN_YEAR = 1990;
 
+const sameNames = (a: string[], b: string[]) =>
+  a.length === b.length && a.every(name => b.includes(name));
+
 /** Add a car, or edit one (only the changed fields are sent). */
 const CarFormScreen = ({
   car,
@@ -37,6 +42,7 @@ const CarFormScreen = ({
   const insets = useSafeAreaInsets();
   const vehicleTypes = useDocumentsStore(state => state.vehicleTypes);
   const fetchVehicleTypes = useDocumentsStore(state => state.fetchVehicleTypes);
+  const facilityOptions = useDocumentsStore(state => state.facilityOptions);
   const addCar = useDocumentsStore(state => state.addCar);
   const editCar = useDocumentsStore(state => state.editCar);
 
@@ -48,6 +54,10 @@ const CarFormScreen = ({
   const [plate, setPlate] = useState(car?.plate ?? '');
   const [passengers, setPassengers] = useState(car?.passengers ?? 0);
   const [suitcases, setSuitcases] = useState(car?.suitcases ?? 0);
+  /** null = the same as the vehicle type. */
+  const [facilities, setFacilities] = useState<string[] | null>(
+    car?.ownFacilities ? car.facilities ?? [] : null,
+  );
   const [error, setError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -57,6 +67,19 @@ const CarFormScreen = ({
       setLoadFailed(useDocumentsStore.getState().vehicleTypes.length === 0),
     );
   }, [fetchVehicleTypes]);
+
+  const typeFacilities =
+    vehicleTypes.find(item => item.id === typeId)?.facilities ??
+    (car && !car.ownFacilities && typeId === car.vehicleType?.id
+      ? car.facilities
+      : undefined) ??
+    [];
+  const ticked = facilities ?? typeFacilities;
+  // Also what the car has now, when the office took it off the list.
+  const facilityList = [
+    ...facilityOptions,
+    ...ticked.filter(name => !facilityOptions.includes(name)),
+  ];
 
   const chooseType = (id: string) => {
     setTypeId(id);
@@ -105,6 +128,7 @@ const CarFormScreen = ({
       plate: plate.trim().toUpperCase(),
       ...(passengers > 0 ? { passengers } : {}),
       suitcases,
+      ...(facilities ? { facilities } : {}),
     };
     let changes: Partial<CarInput> = input;
     if (car) {
@@ -120,10 +144,17 @@ const CarFormScreen = ({
         suitcases: car.suitcases,
       };
       (Object.keys(input) as (keyof CarInput)[]).forEach(key => {
-        if (input[key] !== before[key]) {
+        if (key !== 'facilities' && input[key] !== before[key]) {
           (changes as Record<string, unknown>)[key] = input[key];
         }
       });
+      // Only when changed; null = the same as the vehicle type again.
+      const facilitiesChanged = facilities
+        ? !car.ownFacilities || !sameNames(facilities, car.facilities ?? [])
+        : car.ownFacilities;
+      if (facilitiesChanged) {
+        changes.facilities = facilities;
+      }
       if (!Object.keys(changes).length) {
         onClose();
         return;
@@ -135,6 +166,13 @@ const CarFormScreen = ({
     if (result.ok) {
       onClose();
     } else {
+      if (result.code === 'facility_unknown') {
+        // The new list is loaded: untick what is not on it any more.
+        const allowed = useDocumentsStore.getState().facilityOptions;
+        setFacilities(
+          now => now?.filter(name => allowed.includes(name)) ?? null,
+        );
+      }
       setError(result.message);
     }
   };
@@ -295,6 +333,30 @@ const CarFormScreen = ({
             </Card>
           </EnterView>
 
+          {facilityOptions.length ? (
+            <EnterView fromY={18} delay={120} style={styles.section}>
+              <SectionTitle>WHAT IS IN THE CAR</SectionTitle>
+              <Text style={styles.facilityHint}>
+                {facilities
+                  ? 'Customers see this list on their trip.'
+                  : 'Now the same as the vehicle type. Tap to change it for this car.'}
+              </Text>
+              <FacilityPicker
+                options={facilityList}
+                selected={ticked}
+                onChange={setFacilities}
+              />
+              {facilities ? (
+                <Button
+                  variant="text"
+                  size="sm"
+                  label="Same as the vehicle type"
+                  onPress={() => setFacilities(null)}
+                />
+              ) : null}
+            </EnterView>
+          ) : null}
+
           {sendsBack ? (
             <Text style={styles.warning}>
               Changing the type, make, model, year or plate sends this car back
@@ -352,6 +414,7 @@ const styles = StyleSheet.create({
   typeMeta: { fontSize: 11.5, color: COLORS.muted, marginTop: 3 },
   typeSkeleton: { width: 150, height: 140, borderRadius: 18 },
   steppers: { paddingVertical: 4 },
+  facilityHint: { fontSize: 13, lineHeight: 18, color: COLORS.muted },
   warning: {
     fontSize: 13,
     lineHeight: 19,

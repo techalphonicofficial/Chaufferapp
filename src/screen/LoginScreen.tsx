@@ -45,6 +45,8 @@ const LoginScreen = () => {
   const blockedMessage = useAuthStore(state => state.blockedMessage);
   const sendOtp = useAuthStore(state => state.sendOtp);
   const verifyOtp = useAuthStore(state => state.verifyOtp);
+  const signInWithGoogle = useAuthStore(state => state.signInWithGoogle);
+  const isGoogleSigningIn = useAuthStore(state => state.isGoogleSigningIn);
   const clearOtpSession = useAuthStore(state => state.clearOtpSession);
   const clearError = useAuthStore(state => state.clearError);
   const otpCooldown = useAuthStore(state => state.otpCooldown);
@@ -192,7 +194,14 @@ const LoginScreen = () => {
     setLocalError('');
   };
 
-  const handleSocialPress = (provider: 'Google' | 'Facebook') => {
+  const handleGooglePress = async () => {
+    setLocalError('');
+    setSocialNotice('');
+    Keyboard.dismiss();
+    await signInWithGoogle();
+  };
+
+  const handleSocialPress = (provider: 'Facebook') => {
     setLocalError('');
     clearError();
     setSocialNotice(
@@ -433,7 +442,8 @@ const LoginScreen = () => {
                                 G
                               </Text>
                             }
-                            onPress={() => handleSocialPress('Google')}
+                            loading={isGoogleSigningIn}
+                            onPress={handleGooglePress}
                           />
                         ) : null}
                         {showFacebookAuth ? (

@@ -1,7 +1,15 @@
 import { create } from 'zustand';
 import { apiClient, ApiError, ENDPOINTS, formatDateTime } from '../api';
 import { useAppConfigStore } from './useAppConfigStore';
-import type { ActionResult, DriveStep, Job, JobCounts, JobTab } from './types';
+import type {
+  ActionResult,
+  DriveStep,
+  FinishPreview,
+  InCarMethod,
+  Job,
+  JobCounts,
+  JobTab,
+} from './types';
 
 type JobList = {
   items: Job[];
@@ -67,6 +75,16 @@ export const describeJobError = (err: unknown, fallback: string): string => {
       return 'This job is no longer yours. The office may have cancelled it or given it to someone else.';
     case 'account_not_ready':
       return 'Your account is not approved yet.';
+    case 'payment_not_received':
+      return 'Please collect the money and mark it received first.';
+    case 'amount_changed':
+      return 'The amount to collect has changed. Please check it again.';
+    case 'too_early_to_mark':
+      return 'You cannot mark the payment yet.';
+    case 'nothing_to_collect':
+      return 'There is nothing to collect on this job.';
+    case 'method_not_allowed':
+      return 'This payment method is not allowed. The job has been reloaded.';
     default:
       return err.message || fallback;
   }
@@ -99,6 +117,8 @@ type JobsStoreState = {
       note?: string | null;
       /** Pickup code from the passenger (on_board, when needsPickupCode). */
       code?: string;
+      /** completed only: the rest received now (amount = preview remaining). */
+      payment?: { amount: number; method: InCarMethod };
     },
   ) => Promise<ActionResult>;
   /**
@@ -106,6 +126,20 @@ type JobsStoreState = {
    * 503 live_tracking_off (office has it off: drive normally), 400 not_driving.
    */
   requestLive: (id: string) => Promise<LiveAccess>;
+  /** POST …/payment-received: amount = payment.inCar.remaining shown. */
+  markPaymentReceived: (
+    id: string,
+    amount: number,
+    method: InCarMethod,
+  ) => Promise<ActionResult>;
+  /** POST …/finish-preview: what to collect when finishing. Saves nothing. */
+  finishPreview: (
+    id: string,
+    tolls: number,
+    parking: number,
+  ) => Promise<
+    { ok: true; preview: FinishPreview } | Extract<ActionResult, { ok: false }>
+  >;
   forget: (id: string) => void;
   reset: () => void;
 };
@@ -256,6 +290,36 @@ export const useJobsStore = create<JobsStoreState>((set, get) => {
       } catch (err: unknown) {
         handleGone(id, err);
         return failure(err, 'Could not update the job.');
+      }
+    },
+
+    markPaymentReceived: async (id, amount, method) => {
+      try {
+        const response = await apiClient.post<{ data: Job }>(
+          ENDPOINTS.JOBS.paymentReceived(id),
+          { amount, method },
+        );
+        afterChange(response.data);
+        return { ok: true };
+      } catch (err: unknown) {
+        handleGone(id, err);
+        return failure(err, 'Could not mark the payment.');
+      }
+    },
+
+    finishPreview: async (id, tolls, parking) => {
+      try {
+        const response = await apiClient.post<{ data: FinishPreview }>(
+          ENDPOINTS.JOBS.finishPreview(id),
+          { tolls, parking },
+        );
+        return { ok: true, preview: response.data };
+      } catch (err: unknown) {
+        handleGone(id, err);
+        return failure(
+          err,
+          'Could not check the amount to collect.',
+        ) as Extract<ActionResult, { ok: false }>;
       }
     },
 

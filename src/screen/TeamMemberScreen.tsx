@@ -291,26 +291,29 @@ const TeamMemberScreen = ({
                 <Text style={styles.value}>
                   {isOn ? 'Switched on' : 'Switched off'}
                 </Text>
-                <Text style={styles.meta}>
+                <Text style={[styles.meta, styles.switchMeta]}>
                   {isOn
                     ? 'They can get jobs from you.'
                     : 'No jobs. Their jobs not started came back to you.'}
                 </Text>
               </View>
-              {busy === 'paused' ? (
-                <ActivityIndicator color={COLORS.brandDark} />
-              ) : (
-                <Switch
-                  value={isOn}
-                  disabled={busy !== null}
-                  onValueChange={on => {
-                    run('paused', () => setPaused(memberId, !on));
-                  }}
-                  trackColor={{ false: COLORS.line, true: COLORS.gold }}
-                  thumbColor="#FFFFFF"
-                  accessibilityLabel="Switch this member on or off"
-                />
-              )}
+              {/* Same width while saving: the row does not jump. */}
+              <View style={styles.switchBox}>
+                {busy === 'paused' ? (
+                  <ActivityIndicator color={COLORS.brandDark} />
+                ) : (
+                  <Switch
+                    value={isOn}
+                    disabled={busy !== null}
+                    onValueChange={on => {
+                      run('paused', () => setPaused(memberId, !on));
+                    }}
+                    trackColor={{ false: COLORS.line, true: COLORS.gold }}
+                    thumbColor="#FFFFFF"
+                    accessibilityLabel="Switch this member on or off"
+                  />
+                )}
+              </View>
             </Card>
 
             <View style={styles.section}>
@@ -635,6 +638,13 @@ const styles = StyleSheet.create({
   deleteTitle: { fontSize: 16, fontWeight: '700', color: COLORS.error },
   deleteText: { fontSize: 13.5, lineHeight: 19, color: COLORS.text },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  switchMeta: { minHeight: 36 },
+  switchBox: {
+    width: 56,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   carCard: { gap: 4 },
   carButtons: {
     flexDirection: 'row',

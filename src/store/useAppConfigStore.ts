@@ -34,8 +34,6 @@ export type AppConfig = {
   payout: {
     /** false = hide the Wallet tab. */
     enabled: boolean;
-    /** Office commission on the fare, 2000 = 20% (a Lead can have their own). */
-    commissionBps: number;
     /** Owed above this blocks new trips; 0 = no limit. */
     owedLimit: number;
     minPayAmount: number;
@@ -68,7 +66,6 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   },
   payout: {
     enabled: false,
-    commissionBps: 0,
     owedLimit: 0,
     minPayAmount: 0,
     cardSurchargeBps: 0,
@@ -140,7 +137,6 @@ const mapRawAppConfig = (raw: AppConfigRawData): AppConfig => {
     },
     payout: {
       enabled: bool(raw['payout.enabled'], d.payout.enabled),
-      commissionBps: num(raw['payout.commission_bps'], d.payout.commissionBps),
       owedLimit: num(raw['payout.owed_limit'], d.payout.owedLimit),
       minPayAmount: num(raw['payout.min_pay_amount'], d.payout.minPayAmount),
       cardSurchargeBps: num(

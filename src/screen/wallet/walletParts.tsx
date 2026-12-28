@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { formatDay, formatMoney, MONTHS, toLocalTime } from '../../api';
+import type { CommissionRule, WalletEntry } from '../../store';
 import { COLORS } from '../ui';
 
 /** How the office sent a payout; unknown methods are shown as sent. */
@@ -26,6 +27,45 @@ export const ENTRY_TYPE_LABELS: Record<string, string> = {
 /** bps → "20%" / "12.5%" (2000 = 20%). */
 export const percentFromBps = (bps: number) =>
   `${Number((bps / 100).toFixed(2))}%`;
+
+/** "15%" or "$25.00 per trip". */
+export const commissionText = (rule: CommissionRule) =>
+  rule.type === 'fixed'
+    ? `${formatMoney(rule.amount)} per trip`
+    : percentFromBps(rule.bps);
+
+/**
+ * How an entry reads. A trip the office is paid for shows only your share;
+ * a trip change shows your share before and now. null = as the API wrote it.
+ */
+export const entryView = (entry: WalletEntry) => {
+  const { details, trip } = entry;
+  const number = trip?.bookingNumber ?? '';
+  const before = details?.before;
+  const after = details?.after;
+  const isChange =
+    entry.type === 'trip_change' &&
+    typeof before === 'number' &&
+    typeof after === 'number';
+  if (isChange) {
+    return {
+      kind: 'change' as const,
+      title: number ? `Trip changed · ${number}` : 'Trip changed',
+      before,
+      after,
+    };
+  }
+  if (details?.amountsHidden) {
+    const paid =
+      trip?.paymentMethod === 'invoice' ? 'Company account' : 'Paid online';
+    return {
+      kind: 'share' as const,
+      title: `Trip ${number}`.trim() + ` · ${paid}`,
+      earned: details.yourShare ?? entry.amount,
+    };
+  }
+  return null;
+};
 
 /** +$12.00 / −$4.50: what the office owes you more (+) or less (−). */
 export const signedMoney = (cents: number) =>

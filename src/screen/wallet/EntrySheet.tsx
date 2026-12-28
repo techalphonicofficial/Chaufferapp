@@ -16,6 +16,7 @@ import {
 import { BottomSheet, Button, COLORS, ErrorCard, Skeleton } from '../ui';
 import {
   amountColor,
+  entryView,
   formatWalletDate,
   payoutMethodLabel,
   signedMoney,
@@ -96,6 +97,9 @@ const EntryBody = ({ entry }: { entry: WalletEntry }) => {
 
   const shown = full ?? entry;
   const details = shown.details;
+  const view = entryView(shown);
+  /** Only your share is shown: no fare, commission, tax or sharing. */
+  const shareOnly = view?.kind === 'share';
   const driver = shown.driver
     ? shown.driver.isMe
       ? 'You'
@@ -104,13 +108,18 @@ const EntryBody = ({ entry }: { entry: WalletEntry }) => {
 
   return (
     <>
-      <Text style={styles.title}>{shown.label}</Text>
+      <Text style={styles.title}>{view?.title ?? shown.label}</Text>
       <Text style={styles.meta}>
         {formatDateTime(shown.createdAt, timeZone)}
         {driver ? ` · ${driver}` : ''}
       </Text>
+      {view?.kind === 'share' ? (
+        <Text style={[styles.text, styles.earnings]}>Your earnings</Text>
+      ) : null}
       <Text style={[styles.amount, { color: amountColor(shown.amount) }]}>
-        {signedMoney(shown.amount)}
+        {view?.kind === 'share'
+          ? formatMoney(view.earned)
+          : signedMoney(shown.amount)}
       </Text>
 
       <View style={styles.block}>
@@ -128,20 +137,38 @@ const EntryBody = ({ entry }: { entry: WalletEntry }) => {
             value={formatDateTime(shown.trip.pickupAt, timeZone)}
           />
         ) : null}
-        <WalletLine
-          label="Balance after"
-          value={formatMoney(shown.balanceAfter)}
-        />
-        <WalletLine label="Owed after" value={formatMoney(shown.owedAfter)} />
+        {shareOnly ? (
+          driver ? (
+            <WalletLine label="Driver" value={driver} />
+          ) : null
+        ) : (
+          <>
+            <WalletLine
+              label="Balance after"
+              value={formatMoney(shown.balanceAfter)}
+            />
+            <WalletLine
+              label="Owed after"
+              value={formatMoney(shown.owedAfter)}
+            />
+          </>
+        )}
       </View>
 
-      {shown.type === 'trip_change' &&
-      typeof details?.before === 'number' &&
-      typeof details?.after === 'number' ? (
-        <Text style={styles.text}>
-          Your share before {formatMoney(details.before)} · now{' '}
-          {formatMoney(details.after)}
-        </Text>
+      {view?.kind === 'change' ? (
+        <View style={styles.block}>
+          <WalletLine
+            label="Your share before"
+            value={formatMoney(view.before)}
+          />
+          <WalletLine label="Your share now" value={formatMoney(view.after)} />
+          <WalletLine
+            label="Difference"
+            value={signedMoney(shown.amount)}
+            color={amountColor(shown.amount)}
+            strong
+          />
+        </View>
       ) : null}
 
       {shown.type === 'payment' &&
@@ -177,7 +204,7 @@ const EntryBody = ({ entry }: { entry: WalletEntry }) => {
         </View>
       ) : null}
 
-      {details?.figures ? (
+      {details?.amountsHidden ? null : details?.figures ? (
         <Shared figures={details.figures} />
       ) : shown.type === 'trip' && !full && !error ? (
         <Skeleton style={styles.skeleton} />
@@ -239,6 +266,7 @@ const styles = StyleSheet.create({
   meta: { fontSize: 13, color: COLORS.muted, marginTop: -8 },
   amount: { fontSize: 26, fontWeight: '800' },
   text: { fontSize: 14.5, lineHeight: 21, color: COLORS.text },
+  earnings: { fontWeight: '700' },
   block: {
     borderRadius: 16,
     borderWidth: 1,

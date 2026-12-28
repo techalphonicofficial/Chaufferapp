@@ -260,11 +260,16 @@ const HomeScreen = ({
                   )}
                   <Text
                     style={[styles.dutyTitle, onDuty && styles.dutyTitleOn]}
+                    numberOfLines={1}
                   >
                     {onDuty ? 'You are on duty' : 'You are off duty'}
                   </Text>
                 </View>
-                <Text style={[styles.dutyText, onDuty && styles.dutyTextOn]}>
+                {/* Two lines kept for both texts: the card keeps its height. */}
+                <Text
+                  style={[styles.dutyText, onDuty && styles.dutyTextOn]}
+                  numberOfLines={2}
+                >
                   {onDuty
                     ? 'The office sees you as available for jobs.'
                     : 'Go on duty so the office can give you jobs.'}
@@ -475,10 +480,21 @@ const styles = StyleSheet.create({
     backgroundImage:
       'linear-gradient(150deg, #2C2C32 0%, #1C1C21 60%, #141417 100%)',
   },
-  dutyTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dutyTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 24,
+  },
   dutyTitle: { fontSize: 18, fontWeight: '800', color: COLORS.ink },
   dutyTitleOn: { color: '#FFFFFF' },
-  dutyText: { fontSize: 13, lineHeight: 18, color: COLORS.muted, marginTop: 4 },
+  dutyText: {
+    fontSize: 13,
+    lineHeight: 18,
+    minHeight: 36,
+    color: COLORS.muted,
+    marginTop: 4,
+  },
   dutyTextOn: { color: '#D9D6CF' },
   offDot: {
     width: 10,
@@ -493,6 +509,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#DDD8CE',
     padding: 4,
     justifyContent: 'center',
+    flexShrink: 0,
   },
   trackOn: {
     backgroundColor: COLORS.gold,

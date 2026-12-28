@@ -464,7 +464,11 @@ export const useTeamStore = create<TeamStoreState>((set, get) => {
       } catch (err: unknown) {
         return {
           ...failure(err, 'Could not upload the document.'),
-          message: describeFileError(err, 'Could not upload the document.'),
+          message: describeFileError(
+            err,
+            'Could not upload the document.',
+            input.photoOnly,
+          ),
         };
       }
     },

@@ -12,6 +12,25 @@ jest.mock('@react-native-documents/picker', () => ({
   isErrorWithCode: () => false,
 }));
 
+jest.mock('@react-native-google-signin/google-signin', () => ({
+  GoogleSignin: {
+    configure: jest.fn(),
+    hasPlayServices: jest.fn(async () => true),
+    signIn: jest.fn(async () => ({ type: 'cancelled', data: null })),
+    signOut: jest.fn(async () => null),
+  },
+  isErrorWithCode: () => false,
+  statusCodes: {},
+}));
+
+/* Google Maps is a native view. */
+jest.mock('react-native-maps', () => ({
+  __esModule: true,
+  default: 'MapView',
+  Marker: 'Marker',
+  PROVIDER_GOOGLE: 'google',
+}));
+
 /* No real network in tests. */
 global.fetch = jest.fn(() => new Promise(() => {}));
 

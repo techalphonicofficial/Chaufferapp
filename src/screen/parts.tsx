@@ -14,7 +14,9 @@ import { formatMoney } from '../api';
 import type {
   ComplianceState,
   JobStatus,
+  MoneyInCar,
   PaymentMethod,
+  PaymentState,
   Place,
 } from '../store';
 import { COLORS } from './ui';
@@ -289,14 +291,78 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   invoice: 'Company invoice',
 };
 
+/** Trips the office is paid for (payment.state); pay_in_car has none. */
+export const PAID_STATES: Partial<
+  Record<PaymentState, { tag: string; title: string; big: boolean }>
+> = {
+  paid_online: { tag: 'Paid online', title: 'Paid online ✓', big: true },
+  card_pending: { tag: 'Card', title: 'Paying by card', big: false },
+  company_account: {
+    tag: 'Company account',
+    title: 'Company account ✓',
+    big: true,
+  },
+};
+
+type JobPayment = {
+  method: PaymentMethod;
+  state?: PaymentState;
+  collectTotal: number;
+  inCar?: MoneyInCar | null;
+};
+
+/**
+ * Nothing to collect because the office is paid. Money in the car always
+ * comes first, also on card trips (extras in cash): then this is null.
+ */
+export const paidState = (payment: JobPayment) => {
+  const collects = payment.inCar
+    ? payment.inCar.status !== 'nothing'
+    : payment.collectTotal > 0;
+  return collects || !payment.state ? null : PAID_STATES[payment.state] ?? null;
+};
+
 /**
  * One line about the money of a job: what to collect and how.
  * collect = the driver must take money from the passenger.
  */
-export const collectSummary = (payment: {
-  method: PaymentMethod;
-  collectTotal: number;
-}): { collect: boolean; text: string } => {
+export const collectSummary = (
+  payment: JobPayment,
+): { collect: boolean; text: string } => {
+  // Guide 11g: what is still to collect, or what was received, as sent.
+  const inCar = payment.inCar;
+  if (inCar?.status === 'to_collect') {
+    const how = inCar.methods.includes('card_machine')
+      ? 'Pay in car (cash or card machine)'
+      : inCar.methods.includes('in_car')
+      ? 'Pay in car'
+      : 'Cash';
+    return {
+      collect: true,
+      text: `Collect ${formatMoney(inCar.remaining)} · ${how}`,
+    };
+  }
+  if (inCar?.status === 'received') {
+    return {
+      collect: false,
+      text: `Received ✓ ${formatMoney(inCar.received)}`,
+    };
+  }
+  const paid = paidState(payment);
+  if (paid) {
+    return { collect: false, text: paid.tag };
+  }
+  if (inCar?.status === 'nothing') {
+    return {
+      collect: false,
+      text:
+        payment.method === 'invoice'
+          ? 'Company invoice · Nothing to collect'
+          : payment.method === 'card'
+          ? 'Paid by card · Nothing to collect'
+          : 'Nothing to collect',
+    };
+  }
   if (payment.method === 'invoice') {
     return { collect: false, text: 'Company invoice · Nothing to collect' };
   }

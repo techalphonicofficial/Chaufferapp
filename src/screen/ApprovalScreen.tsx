@@ -24,6 +24,7 @@ import { SoftHeader, useLoop } from './motion';
 import NotificationBell from './NotificationBell';
 import NotificationsScreen from './NotificationsScreen';
 import { callNumber, CheckIcon, ChevronRight, SectionTitle } from './parts';
+import ProfilePhotoScreen, { profilePhotoState } from './ProfilePhotoScreen';
 import {
   Button,
   COLORS,
@@ -80,6 +81,7 @@ const ApprovalScreen = () => {
   const logout = useAuthStore(state => state.logout);
   const isLoggingOut = useAuthStore(state => state.isLoggingOut);
   const compliance = useDocumentsStore(state => state.compliance);
+  const documents = useDocumentsStore(state => state.documents);
   const cars = useDocumentsStore(state => state.cars);
   const carsLoaded = useDocumentsStore(state => state.carsLoaded);
   const fetchDocuments = useDocumentsStore(state => state.fetchDocuments);
@@ -87,7 +89,7 @@ const ApprovalScreen = () => {
 
   const fetchUnread = useNotificationsStore(state => state.fetchUnread);
 
-  const [page, setPage] = useState<'documents' | 'cars' | null>(null);
+  const [page, setPage] = useState<'photo' | 'documents' | 'cars' | null>(null);
   const [carId, setCarId] = useState<string | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
 
@@ -156,7 +158,15 @@ const ApprovalScreen = () => {
       : 'The office could not approve your account. Please call them for details.'
     : 'The office has paused your account. Please call the office.';
 
+  const photo = profilePhotoState(documents, account?.avatarUrl);
+
   const steps = [
+    {
+      key: 'photo' as const,
+      title: 'My photo',
+      text: photo.text,
+      done: photo.state === 'approved',
+    },
     {
       key: 'documents' as const,
       title: 'My documents',
@@ -290,6 +300,9 @@ const ApprovalScreen = () => {
           onBack={() => setShowNotifications(false)}
           onOpen={openNotification}
         />
+      </PageTransition>
+      <PageTransition visible={page === 'photo'} onBack={closePage}>
+        {page === 'photo' ? <ProfilePhotoScreen onBack={closePage} /> : null}
       </PageTransition>
       <PageTransition visible={page === 'documents'} onBack={closePage}>
         <DocumentsScreen onBack={closePage} />

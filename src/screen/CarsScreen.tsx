@@ -8,13 +8,24 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CarStatus, CarWithDocuments, useDocumentsStore } from '../store';
+import {
+  CarStatus,
+  CarWithDocuments,
+  DriverDocument,
+  useDocumentsStore,
+} from '../store';
 import CarFormScreen from './CarFormScreen';
 import {
+  CAR_PHOTO_TYPES,
+  CarPhotoGroups,
+  carPhotos,
   ComplianceList,
   ComplianceSummary,
   DocumentList,
+  DocumentPhoto,
+  DocumentSheet,
 } from './DocumentParts';
+import { FacilityChips } from './facilities';
 import {
   Card,
   ChevronRight,
@@ -50,6 +61,22 @@ const CAR_STATUS: Record<CarStatus, { label: string; tone: Tone }> = {
 const carTitle = (car: CarWithDocuments) =>
   `${car.year} ${car.make} ${car.model}`;
 
+/** The car's first photo in the list; nothing when there is none. */
+const CarThumb = ({ car }: { car: CarWithDocuments }) => {
+  const [failed, setFailed] = useState(false);
+  const photo = carPhotos(car.documents)[0];
+  if (!photo || failed) {
+    return null;
+  }
+  return (
+    <DocumentPhoto
+      id={photo.id}
+      style={styles.thumb}
+      onError={() => setFailed(true)}
+    />
+  );
+};
+
 /** One car: its papers, photos and settings. */
 const CarDetail = ({
   car,
@@ -74,12 +101,23 @@ const CarDetail = ({
   const removeCar = useDocumentsStore(state => state.removeCar);
   const setDefaultCar = useDocumentsStore(state => state.setDefaultCar);
 
+  const [openPhoto, setOpenPhoto] = useState<DriverDocument | null>(null);
   const [uploadType, setUploadType] = useState<string | null>(null);
   const [isAskingRemove, setIsAskingRemove] = useState(false);
   const [isWorking, setIsWorking] = useState(false);
   const [error, setError] = useState('');
 
   const status = CAR_STATUS[car.status];
+  const papers = car.documents.filter(
+    doc => !CAR_PHOTO_TYPES.includes(doc.type),
+  );
+  const addPhotoTypes = readOnly
+    ? []
+    : CAR_PHOTO_TYPES.filter(code => types.some(type => type.code === code));
+  const removeUpload = async (doc: DriverDocument) => {
+    const result = await removeDocument(doc.id);
+    return result.ok ? null : result.message;
+  };
 
   return (
     <View style={styles.root}>
@@ -164,6 +202,25 @@ const CarDetail = ({
             </ButtonRow>
           )}
 
+          <View style={styles.section}>
+            <SectionTitle>PHOTOS CUSTOMERS SEE</SectionTitle>
+            <CarPhotoGroups
+              documents={car.documents}
+              canAdd={addPhotoTypes}
+              onAdd={setUploadType}
+              onOpen={setOpenPhoto}
+            />
+          </View>
+
+          {car.facilities?.length ? (
+            <View style={styles.section}>
+              <SectionTitle>IN THE CAR</SectionTitle>
+              <Card>
+                <FacilityChips items={car.facilities} />
+              </Card>
+            </View>
+          ) : null}
+
           <ComplianceSummary compliance={car.compliance} />
 
           {readOnly && car.compliance.items.length ? (
@@ -194,16 +251,10 @@ const CarDetail = ({
             </View>
           ) : null}
 
-          {!readOnly && car.documents.length ? (
+          {!readOnly && papers.length ? (
             <View style={styles.section}>
               <SectionTitle>UPLOADS</SectionTitle>
-              <DocumentList
-                documents={car.documents}
-                onRemove={async doc => {
-                  const result = await removeDocument(doc.id);
-                  return result.ok ? null : result.message;
-                }}
-              />
+              <DocumentList documents={papers} onRemove={removeUpload} />
             </View>
           ) : null}
 
@@ -249,6 +300,12 @@ const CarDetail = ({
           onClose={() => setUploadType(null)}
         />
       </PageTransition>
+
+      <DocumentSheet
+        doc={openPhoto}
+        onRemove={readOnly ? undefined : removeUpload}
+        onClose={() => setOpenPhoto(null)}
+      />
 
       <BottomSheet
         visible={isAskingRemove}
@@ -384,6 +441,7 @@ const CarsScreen = ({
                   ) : null}
                 </View>
                 <View style={styles.carRow}>
+                  <CarThumb car={car} />
                   <View style={styles.flex}>
                     <Text style={styles.carName}>{carTitle(car)}</Text>
                     <Text style={styles.carMeta}>
@@ -480,6 +538,12 @@ const styles = StyleSheet.create({
   },
   carDefault: { borderColor: COLORS.brandBorder },
   carRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  thumb: {
+    width: 76,
+    height: 56,
+    borderRadius: 12,
+    backgroundColor: COLORS.fill,
+  },
   carCard: { gap: 6 },
   carName: { fontSize: 18, fontWeight: '700', color: COLORS.ink, marginTop: 4 },
   carMeta: { fontSize: 13, color: COLORS.muted },

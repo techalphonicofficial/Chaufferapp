@@ -18,6 +18,7 @@ import {
   formatFromNow,
 } from '../api';
 import { useAppConfigStore, useTeamStore } from '../store';
+import { PaidTripCard } from './collect';
 import HandOffSheet from './HandOffSheet';
 import {
   callNumber,
@@ -29,6 +30,7 @@ import {
   RouteView,
   StatusPill,
   collectSummary,
+  paidState,
 } from './parts';
 import {
   BottomSheet,
@@ -117,12 +119,20 @@ const TeamJobScreen = ({
   };
 
   const teamActions = job?.teamActions ?? [];
+  const paid = job && !job.bookingCancelled ? paidState(job.payment) : null;
   const driver = job?.team?.driver ?? null;
   const statusLabel = job
     ? job.bookingCancelled
       ? 'Cancelled by the customer or office'
       : JOB_STATUS_LABELS[job.status]
     : '';
+  /** Done, no-show or cancelled: no more call buttons. */
+  const isOver = job
+    ? job.status === 'completed' ||
+      job.status === 'no_show' ||
+      job.status === 'cancelled' ||
+      job.bookingCancelled
+    : false;
 
   return (
     <View style={styles.root}>
@@ -181,10 +191,14 @@ const TeamJobScreen = ({
                 Pickup {formatFromNow(job.pickupAt)} ·{' '}
                 {formatDateTime(job.pickupAt, timezone)}
               </Text>
-              <Text style={styles.collect}>
-                {collectSummary(job.payment).text}
-              </Text>
+              {paid ? null : (
+                <Text style={styles.collect}>
+                  {collectSummary(job.payment).text}
+                </Text>
+              )}
             </View>
+
+            {paid ? <PaidTripCard title={paid.title} big={paid.big} /> : null}
 
             {actionError ? (
               <ErrorCard
@@ -213,7 +227,7 @@ const TeamJobScreen = ({
                     </Text>
                   ) : null}
                 </View>
-                {driver?.phone ? (
+                {driver?.phone && !isOver ? (
                   <TouchableOpacity
                     style={styles.roundButton}
                     onPress={() => callNumber(driver.phone)}
@@ -237,7 +251,7 @@ const TeamJobScreen = ({
                     {job.passengers} pax · {job.suitcases} bags
                   </Text>
                 </View>
-                {job.passenger.phone ? (
+                {job.passenger.phone && !isOver ? (
                   <TouchableOpacity
                     style={styles.roundButton}
                     onPress={() => callNumber(job.passenger.phone)}

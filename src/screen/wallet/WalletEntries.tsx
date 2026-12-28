@@ -33,7 +33,7 @@ import {
   PressScale,
   Skeleton,
 } from '../ui';
-import { amountColor, signedMoney } from './walletParts';
+import { amountColor, entryView, signedMoney } from './walletParts';
 
 const TYPE_CHIPS: { label: string; value?: WalletEntryType }[] = [
   { label: 'All' },
@@ -73,27 +73,41 @@ const EntryRow = ({
       ? 'You'
       : entry.driver.name
     : null;
+  const view = entryView(entry);
+  const label = view?.title ?? entry.label;
+  const amountText =
+    view?.kind === 'share'
+      ? formatMoney(view.earned)
+      : signedMoney(entry.amount);
   return (
     <EnterView fromY={14} delay={Math.min(index, 5) * 40}>
       <PressScale
         style={styles.row}
         onPress={onPress}
-        accessibilityLabel={`${entry.label}, ${signedMoney(entry.amount)}`}
+        accessibilityLabel={`${label}, ${amountText}`}
       >
         <View style={styles.rowTexts}>
           <Text style={styles.rowLabel} numberOfLines={2}>
-            {entry.label}
+            {label}
           </Text>
+          {view?.kind === 'change' ? (
+            <Text style={styles.rowMeta} numberOfLines={1}>
+              Before {formatMoney(view.before)} · now {formatMoney(view.after)}
+            </Text>
+          ) : null}
           <Text style={styles.rowMeta} numberOfLines={1}>
             {formatDateTime(entry.createdAt, timeZone)}
             {driver ? ` · ${driver}` : ''}
           </Text>
         </View>
         <View style={styles.rowMoney}>
+          {view?.kind === 'share' ? (
+            <Text style={styles.rowBalance}>Your earnings</Text>
+          ) : null}
           <Text
             style={[styles.rowAmount, { color: amountColor(entry.amount) }]}
           >
-            {signedMoney(entry.amount)}
+            {amountText}
           </Text>
           <Text style={styles.rowBalance}>
             Balance {formatMoney(entry.balanceAfter)}

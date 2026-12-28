@@ -29,7 +29,7 @@ import EntrySheet from './EntrySheet';
 import PayNowSheet from './PayNowSheet';
 import WalletEntries from './WalletEntries';
 import WalletPayouts from './WalletPayouts';
-import { formatWalletDate, percentFromBps, WalletLine } from './walletParts';
+import { commissionText, formatWalletDate, WalletLine } from './walletParts';
 
 export type WalletSection = 'overview' | 'entries' | 'payouts';
 
@@ -39,16 +39,25 @@ const SECTIONS: { key: WalletSection; label: string }[] = [
   { key: 'payouts', label: 'Payouts' },
 ];
 
-const HowItWorks = ({ commissionBps }: { commissionBps: number }) => (
+const HowItWorks = ({ commission }: { commission?: Wallet['commission'] }) => (
   <Card style={styles.card}>
     <Text style={styles.cardTitle}>How it works</Text>
+    {commission ? (
+      <WalletLine
+        label="Office commission on cash trips"
+        value={commissionText(commission.inCar)}
+      />
+    ) : null}
+    {commission?.online ? (
+      <WalletLine
+        label="Office commission on card and company trips"
+        value={commissionText(commission.online)}
+      />
+    ) : null}
+    <Text style={styles.text}>The gratuity is always all yours.</Text>
     <Text style={styles.text}>
-      The office keeps {percentFromBps(commissionBps)} of the fare. The gratuity
-      is always all yours.
-    </Text>
-    <Text style={styles.text}>
-      Card and company-invoice trips: your share is added to your balance. Card
-      trips stay on hold until the customer's card is paid.
+      Card and company-invoice trips: your share is added to your balance. It
+      can stay on hold while waiting for the customer's payment.
     </Text>
     <Text style={styles.text}>
       Cash and pay-in-car trips: you already have the money, so the office share
@@ -61,11 +70,23 @@ const Overview = ({ wallet, onPay }: { wallet: Wallet; onPay: () => void }) => {
   const timeZone = useAppConfigStore(state => state.config.timezone);
   const canPay = wallet.owed > 0 && wallet.pay.canPay;
   const month = wallet.thisMonth;
-  const monthItems = [
+  // Trips that show only your share are not in commission and tips.
+  const shareOnly = month.shareOnlyTrips ?? 0;
+  const hideShared = shareOnly > 0 && shareOnly >= month.trips;
+  const sharedHint = shareOnly > 0 ? 'Cash trips only' : undefined;
+  const monthItems: { label: string; value: string; hint?: string }[] = [
     { label: 'Trips', value: String(month.trips) },
     { label: 'Earned', value: formatMoney(month.earned) },
-    { label: 'Commission', value: formatMoney(month.commission) },
-    { label: 'Tips', value: formatMoney(month.tips) },
+    ...(hideShared
+      ? []
+      : [
+          {
+            label: 'Commission',
+            value: formatMoney(month.commission),
+            hint: sharedHint,
+          },
+          { label: 'Tips', value: formatMoney(month.tips), hint: sharedHint },
+        ]),
     { label: 'Collected', value: formatMoney(month.collected) },
     { label: 'You paid', value: formatMoney(month.payments) },
     { label: 'Paid out to you', value: formatMoney(month.payouts) },
@@ -140,10 +161,10 @@ const Overview = ({ wallet, onPay }: { wallet: Wallet; onPay: () => void }) => {
             label="On hold"
             hint={
               wallet.onHold.trips
-                ? `${wallet.onHold.trips} card trip${
-                    wallet.onHold.trips === 1 ? '' : 's'
-                  } waiting for the customer's card`
-                : 'Card trips waiting for the customer'
+                ? `Waiting for the customer's payment · ${
+                    wallet.onHold.trips
+                  } trip${wallet.onHold.trips === 1 ? '' : 's'}`
+                : "Waiting for the customer's payment"
             }
             value={formatMoney(wallet.onHold.amount)}
           />
@@ -177,6 +198,9 @@ const Overview = ({ wallet, onPay }: { wallet: Wallet; onPay: () => void }) => {
               <View key={item.label} style={styles.gridItem}>
                 <Text style={styles.gridLabel}>{item.label}</Text>
                 <Text style={styles.gridValue}>{item.value}</Text>
+                {item.hint ? (
+                  <Text style={styles.gridHint}>{item.hint}</Text>
+                ) : null}
               </View>
             ))}
           </View>
@@ -184,7 +208,7 @@ const Overview = ({ wallet, onPay }: { wallet: Wallet; onPay: () => void }) => {
       </EnterView>
 
       <EnterView fromY={12} delay={180}>
-        <HowItWorks commissionBps={wallet.commissionBps} />
+        <HowItWorks commission={wallet.commission} />
       </EnterView>
     </>
   );
@@ -201,9 +225,6 @@ const WalletScreen = ({
 }) => {
   const insets = useSafeAreaInsets();
   const businessName = useAppConfigStore(state => state.config.businessName);
-  const configBps = useAppConfigStore(
-    state => state.config.payout.commissionBps,
-  );
   const wallet = useWalletStore(state => state.wallet);
   const isLoading = useWalletStore(state => state.isLoading);
   const isLoaded = useWalletStore(state => state.isLoaded);
@@ -261,7 +282,7 @@ const WalletScreen = ({
             message={error ?? 'Could not load your wallet.'}
             onAction={fetchWallet}
           />
-          <HowItWorks commissionBps={configBps} />
+          <HowItWorks />
         </>
       );
     } else if (!wallet.enabled) {
@@ -395,6 +416,7 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     marginTop: 2,
   },
+  gridHint: { fontSize: 11.5, color: COLORS.muted, marginTop: 1 },
   skeletonTiles: { height: 130, borderRadius: 20 },
   skeletonCard: { height: 150, borderRadius: 20 },
 });

@@ -24,7 +24,7 @@ import {
   useHistoryStore,
 } from '../store';
 import DatePicker from './DatePicker';
-import { Card, SectionTitle, StatusPill, Tone } from './parts';
+import { Card, PAID_STATES, SectionTitle, StatusPill, Tone } from './parts';
 import {
   BottomSheet,
   Chip,
@@ -123,6 +123,11 @@ const HistoryCard = ({
   const { payment } = row;
   // Wallet owners only; null / none = not counted in a wallet.
   const share = row.share ?? null;
+  // The office does not show this trip's money: say how it is paid instead.
+  const hiddenText = payment.amountsHidden
+    ? (payment.state && PAID_STATES[payment.state]?.tag) ??
+      (payment.method === 'invoice' ? 'Company account' : 'Paid online')
+    : null;
   const extras = [
     { label: 'Waiting', cents: payment.extras?.waitingFee ?? 0 },
     { label: 'Overtime', cents: payment.extras?.overtimeFee ?? 0 },
@@ -160,25 +165,45 @@ const HistoryCard = ({
           {PAID_LABELS[payment.method]}
         </Text>
 
-        <View style={styles.money}>
-          <MoneyLine label="Fare" cents={payment.fare} />
-          {payment.tip ? <MoneyLine label="Tip" cents={payment.tip} /> : null}
-          {payment.discount ? (
-            <MoneyLine label="Discount" cents={payment.discount} minus />
-          ) : null}
-          {payment.refund ? (
-            <MoneyLine label="Refund" cents={payment.refund} minus />
-          ) : null}
-          {extras.map(line => (
-            <MoneyLine key={line.label} label={line.label} cents={line.cents} />
-          ))}
-          <MoneyLine label="Collected" cents={payment.collected} strong />
-        </View>
+        {hiddenText ? (
+          <View style={styles.hidden}>
+            <StatusPill label={hiddenText} tone="success" />
+            {payment.collected > 0 ? (
+              // Extras paid in the car: that money is always shown.
+              <MoneyLine label="Collected" cents={payment.collected} strong />
+            ) : null}
+          </View>
+        ) : (
+          <View style={styles.money}>
+            <MoneyLine label="Fare" cents={payment.fare} />
+            {payment.tip ? <MoneyLine label="Tip" cents={payment.tip} /> : null}
+            {payment.discount ? (
+              <MoneyLine label="Discount" cents={payment.discount} minus />
+            ) : null}
+            {payment.refund ? (
+              <MoneyLine label="Refund" cents={payment.refund} minus />
+            ) : null}
+            {extras.map(line => (
+              <MoneyLine
+                key={line.label}
+                label={line.label}
+                cents={line.cents}
+              />
+            ))}
+            <MoneyLine label="Collected" cents={payment.collected} strong />
+          </View>
+        )}
         {share && share.status !== 'none' ? (
           <View style={styles.share}>
-            <MoneyLine label="Your share" cents={share.yourShare} strong />
+            <MoneyLine
+              label={share.amountsHidden ? 'Your earnings' : 'Your share'}
+              cents={share.yourShare}
+              strong
+            />
             {share.status === 'on_hold' ? (
-              <Text style={styles.shareNote}>Waiting for card payment</Text>
+              <Text style={styles.shareNote}>
+                Waiting for the customer's payment
+              </Text>
             ) : null}
           </View>
         ) : null}
@@ -206,6 +231,12 @@ const TotalsCard = ({ totals }: { totals: HistoryTotals }) => {
           <Text style={styles.totalValue}>{item.value}</Text>
         </View>
       ))}
+      {totals.hiddenTrips ? (
+        <Text style={styles.totalsNote}>
+          Fares and tips of {totals.hiddenTrips} paid trip
+          {totals.hiddenTrips === 1 ? ' is' : 's are'} not included
+        </Text>
+      ) : null}
     </Card>
   );
 };
@@ -523,6 +554,8 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     marginTop: 2,
   },
+  totalsNote: { width: '100%', fontSize: 12.5, color: COLORS.muted },
+  hidden: { marginTop: 8, gap: 8 },
   totalsSkeleton: { height: 170, borderRadius: 20 },
   skeletons: { gap: 14 },
   skeleton: { height: 190, borderRadius: 20 },

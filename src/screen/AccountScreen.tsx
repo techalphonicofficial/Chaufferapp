@@ -20,7 +20,12 @@ import {
   useDocumentsStore,
 } from '../store';
 import { SoftHeader } from './motion';
-import { callNumber, ChevronRight, initialsOf, SectionTitle } from './parts';
+import { callNumber, ChevronRight, SectionTitle } from './parts';
+import {
+  CameraIcon,
+  ProfileAvatar,
+  profilePhotoState,
+} from './ProfilePhotoScreen';
 import {
   BottomSheet,
   Button,
@@ -32,6 +37,7 @@ import {
 } from './ui';
 
 export type AccountPage =
+  | 'photo'
   | 'profile'
   | 'phone'
   | 'documents'
@@ -113,6 +119,7 @@ const AccountScreen = ({
   const isLoggingOut = useAuthStore(state => state.isLoggingOut);
   const deleteAccount = useAuthStore(state => state.deleteAccount);
   const compliance = useDocumentsStore(state => state.compliance);
+  const documents = useDocumentsStore(state => state.documents);
   const cars = useDocumentsStore(state => state.cars);
   const agreement = useAgreementStore(state => state.state);
   const fetchAgreement = useAgreementStore(state => state.fetchAgreement);
@@ -124,6 +131,7 @@ const AccountScreen = ({
   const [needsOffice, setNeedsOffice] = useState(false);
 
   const name = account?.name?.trim() || 'Chauffeur';
+  const photo = profilePhotoState(documents, account?.avatarUrl);
   const onDuty = account?.chauffeur?.dutyStatus === 'on';
   const isLead = account?.chauffeur?.role === 'lead';
   const lead = account?.chauffeur?.lead ?? null;
@@ -157,9 +165,21 @@ const AccountScreen = ({
           </Text>
           <Text style={styles.pageTitle}>My account</Text>
           <EnterView fromX={40} delay={140} style={styles.profileRow}>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{initialsOf(name)}</Text>
-            </View>
+            <TouchableOpacity
+              onPress={() => onOpenPage('photo')}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="My photo"
+            >
+              <ProfileAvatar
+                name={name}
+                avatarUrl={account?.avatarUrl}
+                size={60}
+              />
+              <View style={styles.avatarCamera}>
+                <CameraIcon />
+              </View>
+            </TouchableOpacity>
             <View style={styles.flex}>
               <Text style={styles.name}>{name}</Text>
               <Text style={styles.contact}>
@@ -196,6 +216,17 @@ const AccountScreen = ({
         >
           <SectionTitle>PROFILE</SectionTitle>
           <View style={styles.group}>
+            <Row
+              title="My photo"
+              subtitle={photo.text}
+              badge={
+                photo.state === 'none' || photo.state === 'rejected'
+                  ? '1'
+                  : undefined
+              }
+              onPress={() => onOpenPage('photo')}
+            />
+            <View style={styles.divider} />
             <Row
               title="Name & email"
               subtitle={account?.email || 'Add your email'}
@@ -446,15 +477,17 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  avatar: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: COLORS.gold,
+  avatarCamera: {
+    position: 'absolute',
+    right: -6,
+    bottom: -4,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: COLORS.goldLight,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  avatarText: { fontSize: 21, fontWeight: '800', color: COLORS.ink },
   name: { fontSize: 19, fontWeight: '700', color: '#FFFFFF' },
   contact: { fontSize: 13.5, color: '#D9D6CF', marginTop: 2 },
   badges: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },

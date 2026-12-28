@@ -7,6 +7,7 @@ import {
   JOB_STATUS_LABELS,
   JOB_TYPE_LABELS,
   jobTone,
+  paidState,
   RatingStars,
   RouteView,
   StatusPill,
@@ -36,6 +37,8 @@ const JobCard = ({
     ? 'Cancelled'
     : JOB_STATUS_LABELS[job.status];
   const money = collectSummary(job.payment);
+  /** Paid to the office: a tag in the place of the price. */
+  const paid = paidState(job.payment);
 
   return (
     <EnterView fromY={22} delay={Math.min(index, 5) * 60}>
@@ -83,12 +86,19 @@ const JobCard = ({
             {job.passengers} pax · {job.suitcases} bags
             {job.car ? ` · ${job.car.make} ${job.car.model}` : ''}
           </Text>
-          <Text
-            style={[styles.money, money.collect ? styles.collect : styles.paid]}
-            numberOfLines={2}
-          >
-            {money.text}
-          </Text>
+          {paid ? (
+            <StatusPill label={paid.tag} tone="success" />
+          ) : (
+            <Text
+              style={[
+                styles.money,
+                money.collect ? styles.collect : styles.paid,
+              ]}
+              numberOfLines={2}
+            >
+              {money.text}
+            </Text>
+          )}
         </View>
 
         {job.rating ? (

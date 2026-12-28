@@ -114,6 +114,10 @@ export type Car = {
   plate: string;
   passengers: number;
   suitcases: number;
+  /** What the car has inside, as the customer sees it. */
+  facilities?: string[];
+  /** false = the list of its vehicle type. */
+  ownFacilities?: boolean;
   label: string;
   status: CarStatus;
   rejectionReason: string | null;
@@ -137,6 +141,63 @@ export type Charges = {
   noShowFee: number;
   total: number;
 };
+
+/** How the passenger paid in the car (driver guide 11g). */
+export type InCarMethod = 'cash' | 'card_machine' | 'in_car';
+
+/** One payment marked received on a leg (by me or by the office). */
+export type InCarMark = {
+  amount: number;
+  method: InCarMethod;
+  at: string;
+  by: 'chauffeur' | 'office';
+};
+
+/**
+ * Money taken in the car on this leg (guide 11g). Never add or split it:
+ * show `remaining` and send that same number back as `amount`.
+ */
+export type MoneyInCar = {
+  status: 'to_collect' | 'received' | 'nothing';
+  /** What this leg collects so far (before the end: the fare part). */
+  toCollect: number;
+  /** Marked received so far. */
+  received: number;
+  /** Still to collect now: show it and send it back. */
+  remaining: number;
+  /** true: "Waiting, tolls and parking are added when you finish". */
+  extrasAtEnd: boolean;
+  /** true: show "Mark payment received". */
+  canMark: boolean;
+  markFrom: 'arrived' | 'on_board' | 'completed';
+  /** One → no question; two (cash, card_machine) → ask. */
+  methods: InCarMethod[];
+  /** true: "Finish" needs the money received. */
+  required: boolean;
+  marks: InCarMark[];
+};
+
+/** POST …/jobs/{id}/finish-preview: what to collect when finishing. */
+export type FinishPreview = {
+  /** true: never show `charges` (the office does not show the money). */
+  amountsHidden?: boolean;
+  charges: Charges;
+  /** Everything this leg collects, with the extras. */
+  toCollect: number;
+  received: number;
+  /** Collect this now; send it back as payment.amount. */
+  remaining: number;
+  methods: InCarMethod[];
+  /** true: finishing needs `payment` when remaining > 0. */
+  required: boolean;
+};
+
+/** Who pays the trip. pay_in_car: use `inCar`. */
+export type PaymentState =
+  | 'paid_online'
+  | 'card_pending'
+  | 'company_account'
+  | 'pay_in_car';
 
 export type Job = {
   id: string;
@@ -173,11 +234,20 @@ export type Job = {
   payment: {
     /** in_car = card or cash in the car; invoice = the company pays later. */
     method: PaymentMethod;
+    /** Show inCar first (to_collect, received), then this. */
+    state?: PaymentState;
+    /**
+     * true: the office does not show the price. Show no amounts except
+     * inCar: fare is null, lines is empty, charges is null.
+     */
+    amountsHidden?: boolean;
     fare: number | null;
     lines: PaymentLine[];
     collectFare: number;
     collectCharges: number;
     collectTotal: number;
+    /** What to collect in the car and what was marked received (11g). */
+    inCar?: MoneyInCar | null;
   };
   charges: Charges | null;
   note: string | null;
@@ -245,6 +315,8 @@ export type DocumentType = {
   expires: boolean;
   number: boolean;
   multiple: boolean;
+  /** true = only a photo (camera or gallery), not a PDF. */
+  photoOnly?: boolean;
 };
 
 export type CarWithDocuments = Car & {
@@ -261,6 +333,8 @@ export type CarInput = {
   plate: string;
   passengers?: number;
   suitcases?: number;
+  /** Names from facilityOptions; null = the same as its vehicle type. */
+  facilities?: string[] | null;
 };
 
 /** A file chosen on the phone, ready to upload. */
@@ -276,6 +350,8 @@ export type UploadInput = {
   number?: string;
   expiresOn?: string;
   file: PickedFile;
+  /** From types[].photoOnly: only used for the error texts. */
+  photoOnly?: boolean;
 };
 
 /** Ok, or the API error code + message to show. */
@@ -456,6 +532,9 @@ export type HistoryRow = {
   driver: { id: string; name: string; isMe: boolean } | null;
   payment: {
     method: HistoryPaid;
+    state?: PaymentState;
+    /** true: the amounts are 0 because the office does not show them. */
+    amountsHidden?: boolean;
     fare: number;
     tip: number;
     discount: number;
@@ -477,10 +556,12 @@ export type HistoryRow = {
   share?: HistoryShare | null;
 };
 
-/** posted = in the wallet · on_hold = waits for the card · none = not counted. */
+/** posted = in the wallet · on_hold = waits for the money · none = not counted. */
 export type HistoryShareStatus = 'posted' | 'on_hold' | 'none';
 
 export type HistoryShare = {
+  /** true: show only yourShare (officeShare is not shown by the office). */
+  amountsHidden?: boolean;
   status: HistoryShareStatus | (string & {});
   yourShare: number;
   officeShare: number;
@@ -498,9 +579,20 @@ export type HistoryTotals = {
   discounts: number;
   refunds: number;
   collected: number;
+  /** Trips whose money is not shown: not in the sums above. */
+  hiddenTrips?: number;
 };
 
 // ---- Wallet (driver guide 17) ----
+
+/** What the office keeps of a trip: a percentage, or cents for each trip. */
+export type CommissionRule = {
+  type: 'percent' | 'fixed';
+  /** percent: 2000 = 20%. */
+  bps: number;
+  /** fixed: cents for each trip. */
+  amount: number;
+};
 
 /** GET /v1/driver/wallet. All money in cents. */
 export type Wallet = {
@@ -510,8 +602,8 @@ export type Wallet = {
   /** You owe the office this. */
   owed: number;
   onHold: { trips: number; amount: number };
-  /** The office commission on the fare for this wallet, 2000 = 20%. */
-  commissionBps: number;
+  /** online null = the office does not show it: show nothing. */
+  commission?: { inCar: CommissionRule; online: CommissionRule | null } | null;
   /** 0 = no limit. */
   owedLimit: number;
   blocked: boolean;
@@ -530,6 +622,8 @@ export type Wallet = {
     collected: number;
     payments: number;
     payouts: number;
+    /** Trips that show only your share: not in commission and tips. */
+    shareOnlyTrips?: number;
   };
 };
 
@@ -582,6 +676,9 @@ export type WalletEntry = {
   driver: { id: string; name: string; isMe?: boolean } | null;
   details: {
     figures?: WalletFigures | null;
+    /** true: the office shows only yourShare (there are no figures). */
+    amountsHidden?: boolean;
+    yourShare?: number;
     method?: string;
     /** trip_change: your share before and now. */
     before?: number;

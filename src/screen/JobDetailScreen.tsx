@@ -22,24 +22,33 @@ import {
   formatMoney,
 } from '../api';
 import {
+  Charges,
   DriveStep,
+  FinishPreview,
+  InCarMethod,
   JobStatus,
   useAppConfigStore,
   useAuthStore,
+  useDocumentsStore,
   useJobsStore,
 } from '../store';
+import { InCarCard, MethodChoice, onlyMethod, PaidTripCard } from './collect';
+import { CarPhotoStrip } from './DocumentParts';
 import HandOffSheet from './HandOffSheet';
 import { Pop, SOFT_LANDING } from './motion';
+import RouteMap from './RouteMap';
 import {
   callNumber,
   Card,
   Field,
+  initialsOf,
   JOB_STATUS_LABELS,
   JOB_TYPE_LABELS,
   jobTone,
   NavIcon,
   PAYMENT_METHOD_LABELS,
   openDirections,
+  paidState,
   PhoneIcon,
   RatingStars,
   SectionTitle,
@@ -156,17 +165,40 @@ const DriveProgress = ({ status }: { status: JobStatus }) => {
   );
 };
 
+/** Pickup dot, stop ring, drop-off square, joined by a line. */
+type PlaceKind = 'pickup' | 'stop' | 'dropoff';
+
 const PlaceRow = ({
   label,
   address,
   onNavigate,
+  kind = 'pickup',
+  joined = false,
 }: {
   label: string;
   address: string;
   onNavigate: () => void;
+  kind?: PlaceKind;
+  /** Another place follows: draw the line down to it. */
+  joined?: boolean;
 }) => (
   <View style={styles.placeRow}>
-    <View style={styles.flex}>
+    <View style={styles.placeRail}>
+      <View
+        style={[styles.placeLineTop, kind === 'pickup' && styles.placeLineOff]}
+      />
+      <View
+        style={
+          kind === 'pickup'
+            ? styles.placeDot
+            : kind === 'stop'
+            ? styles.placeStop
+            : styles.placeSquare
+        }
+      />
+      {joined ? <View style={styles.placeLine} /> : null}
+    </View>
+    <View style={[styles.flex, styles.placeBody]}>
       <Text style={styles.label}>{label}</Text>
       <Text style={styles.value}>{address}</Text>
     </View>
@@ -200,7 +232,34 @@ const MoneyRow = ({
   </View>
 );
 
-type Sheet = 'decline' | 'finish' | 'no_show' | 'done' | 'pickup_code' | null;
+/** A speech bubble (text the passenger). */
+const MessageIcon = ({ color }: { color: string }) => (
+  <View style={styles.msgIcon}>
+    <View style={[styles.msgBubble, { borderColor: color }]} />
+    <View style={[styles.msgTail, { borderTopColor: color }]} />
+  </View>
+);
+
+/** Small grey fact under the passenger name: "2 passengers". */
+const Fact = ({ text }: { text: string }) => (
+  <Text style={styles.fact}>{text}</Text>
+);
+
+type Sheet =
+  | 'decline'
+  | 'finish'
+  | 'no_show'
+  | 'done'
+  | 'pickup_code'
+  | 'mark'
+  | null;
+
+/** The finish sheet: tolls and parking, then the money (guide 11g). */
+type FinishStep = 'extras' | 'collect' | 'paid' | 'nothing';
+
+/** error.details.remaining of amount_changed / payment_not_received. */
+const detailsRemaining = (details: Record<string, unknown> | null) =>
+  typeof details?.remaining === 'number' ? details.remaining : null;
 
 /** The office's pickup code is 4 to 6 digits. */
 const PICKUP_CODE = /^\d{4,6}$/;
@@ -227,6 +286,8 @@ const JobDetailScreen = ({
   const accept = useJobsStore(state => state.accept);
   const decline = useJobsStore(state => state.decline);
   const setStatus = useJobsStore(state => state.setStatus);
+  const markPaymentReceived = useJobsStore(state => state.markPaymentReceived);
+  const finishPreview = useJobsStore(state => state.finishPreview);
 
   const [loadError, setLoadError] = useState('');
   const [isGone, setIsGone] = useState(false);
@@ -241,7 +302,26 @@ const JobDetailScreen = ({
   const [sheetError, setSheetError] = useState('');
   const [pickupCode, setPickupCode] = useState('');
   const [handOffOpen, setHandOffOpen] = useState(false);
+  /** "Mark payment received": a new amount after amount_changed. */
+  const [markAmount, setMarkAmount] = useState<number | null>(null);
+  const [markMethod, setMarkMethod] = useState<InCarMethod | null>(null);
+  /** Finishing: the preview, a new amount after amount_changed, the method. */
+  const [finishStep, setFinishStep] = useState<FinishStep>('extras');
+  const [preview, setPreview] = useState<FinishPreview | null>(null);
+  const [payAmount, setPayAmount] = useState<number | null>(null);
+  const [payMethod, setPayMethod] = useState<InCarMethod | null>(null);
   const myId = useAuthStore(state => state.account?.id ?? null);
+  const myCars = useDocumentsStore(state => state.cars);
+  const carsLoaded = useDocumentsStore(state => state.carsLoaded);
+  const fetchCars = useDocumentsStore(state => state.fetchCars);
+  const jobCarId = job?.car?.id ?? null;
+
+  // The car's photos come with my cars (GET /me/cars): load them once.
+  useEffect(() => {
+    if (jobCarId && !carsLoaded) {
+      fetchCars();
+    }
+  }, [jobCarId, carsLoaded, fetchCars]);
 
   const load = useCallback(async () => {
     try {
@@ -320,26 +400,198 @@ const JobDetailScreen = ({
     }
   };
 
-  const handleFinish = async () => {
+  /** Tolls and parking in cents, or null when typed wrong. */
+  const extrasCents = () => {
     const tollsCents = dollarsToCents(tolls);
     const parkingCents = dollarsToCents(parking);
     if (tollsCents === null || parkingCents === null) {
       setSheetError('Please enter amounts like 12.50');
+      return null;
+    }
+    return { tolls: tollsCents, parking: parkingCents };
+  };
+
+  /** "completed", with the money received now when there is some. */
+  const complete = async (payment?: {
+    amount: number;
+    method: InCarMethod;
+  }) => {
+    const extras = extrasCents();
+    if (!extras) {
       return;
     }
     setSheetError('');
     Keyboard.dismiss();
     setBusy('completed');
     const result = await setStatus(jobId, 'completed', {
-      tolls: tollsCents,
-      parking: parkingCents,
+      ...extras,
       note: note.trim() || null,
+      ...(payment ? { payment } : {}),
     });
     setBusy(null);
     if (result.ok) {
       setSheet('done');
-    } else {
+      return;
+    }
+    const remaining = detailsRemaining(result.details);
+    switch (result.code) {
+      case 'payment_not_received':
+      case 'amount_changed': {
+        // Ask for the amount the API gives, never one worked out here.
+        const inCar = job?.payment.inCar;
+        const charges = result.details?.charges as Charges | undefined;
+        setPreview(current =>
+          current
+            ? { ...current, charges: charges ?? current.charges }
+            : inCar && charges
+            ? {
+                charges,
+                amountsHidden: job?.payment.amountsHidden,
+                toCollect: remaining ?? inCar.toCollect,
+                received: inCar.received,
+                remaining: remaining ?? inCar.remaining,
+                methods: inCar.methods,
+                required: inCar.required,
+              }
+            : current,
+        );
+        if (remaining !== null) {
+          setPayAmount(remaining);
+        }
+        setPayMethod(
+          current => current ?? (inCar ? onlyMethod(inCar.methods) : null),
+        );
+        setFinishStep('collect');
+        if (result.code === 'amount_changed') {
+          setSheetError(
+            'The amount changed (extra time counts by the minute). Please check it again.',
+          );
+        }
+        break;
+      }
+      case 'method_not_allowed':
+        // The office changed the methods: reload and ask again.
+        await load();
+        await handleFinish();
+        setSheetError(result.message);
+        break;
+      case 'not_found':
+        setSheet(null);
+        setIsGone(true);
+        break;
+      default:
+        setSheetError(result.message);
+    }
+  };
+
+  /**
+   * "Complete job" after tolls and parking: money in the car is checked
+   * first (finish-preview); card jobs with nothing to collect finish at once.
+   */
+  const handleFinish = async () => {
+    const extras = extrasCents();
+    if (!extras) {
+      return;
+    }
+    if (!job?.payment.inCar) {
+      await complete();
+      return;
+    }
+    setSheetError('');
+    Keyboard.dismiss();
+    setBusy('completed');
+    const result = await finishPreview(jobId, extras.tolls, extras.parking);
+    setBusy(null);
+    if (!result.ok) {
+      if (result.code === 'not_found') {
+        setSheet(null);
+        setIsGone(true);
+        return;
+      }
       setSheetError(result.message);
+      return;
+    }
+    const next = result.preview;
+    setPreview(next);
+    setPayAmount(null);
+    setPayMethod(onlyMethod(next.methods));
+    if (next.remaining > 0) {
+      setFinishStep('collect');
+    } else if (next.toCollect > 0) {
+      setFinishStep('paid');
+    } else if (next.amountsHidden) {
+      setFinishStep('nothing');
+    } else {
+      await complete();
+    }
+  };
+
+  /** "Received & finish trip": the amount shown and the method picked. */
+  const handleReceivedAndFinish = () => {
+    if (!preview) {
+      return;
+    }
+    const method = payMethod ?? onlyMethod(preview.methods);
+    if (!method) {
+      setSheetError('Please choose cash or card machine.');
+      return;
+    }
+    complete({ amount: payAmount ?? preview.remaining, method });
+  };
+
+  const openMark = () => {
+    setMarkAmount(null);
+    setMarkMethod(onlyMethod(job?.payment.inCar?.methods ?? []));
+    openSheet('mark');
+  };
+
+  /** "Yes, received" (during the ride): amount = remaining shown. */
+  const handleMark = async () => {
+    const inCar = job?.payment.inCar;
+    if (!inCar) {
+      return;
+    }
+    const method = markMethod ?? onlyMethod(inCar.methods);
+    if (!method) {
+      setSheetError('Please choose cash or card machine.');
+      return;
+    }
+    setSheetError('');
+    setBusy('mark');
+    const result = await markPaymentReceived(
+      jobId,
+      markAmount ?? inCar.remaining,
+      method,
+    );
+    setBusy(null);
+    if (result.ok) {
+      setSheet(null);
+      return;
+    }
+    switch (result.code) {
+      case 'amount_changed': {
+        const remaining = detailsRemaining(result.details);
+        if (remaining !== null) {
+          setMarkAmount(remaining);
+        }
+        setSheetError('The amount changed. Please check it again.');
+        break;
+      }
+      case 'too_early_to_mark':
+      case 'nothing_to_collect':
+      case 'method_not_allowed':
+      case 'trip_status_changed':
+        // The reloaded job hides the button or shows the new amount.
+        setSheet(null);
+        setActionError(result.message);
+        load();
+        break;
+      case 'not_found':
+        setSheet(null);
+        setIsGone(true);
+        break;
+      default:
+        setSheetError(result.message);
     }
   };
 
@@ -417,6 +669,11 @@ const JobDetailScreen = ({
   const openSheet = (next: Sheet) => {
     setSheetError('');
     setNote('');
+    if (next === 'finish') {
+      setFinishStep('extras');
+      setPreview(null);
+      setPayAmount(null);
+    }
     setSheet(next);
   };
 
@@ -461,6 +718,23 @@ const JobDetailScreen = ({
       ? 'Cancelled by the customer or office'
       : JOB_STATUS_LABELS[job.status]
     : '';
+
+  const inCar = job?.payment.inCar ?? null;
+  /** Paid to the office: the green card, unless there is cash to collect. */
+  const paid = job ? paidState(job.payment) : null;
+  /** The office does not show the money: no amounts except inCar. */
+  const amountsHidden = job?.payment.amountsHidden ?? false;
+  const markShown = markAmount ?? inCar?.remaining ?? 0;
+  const payShown = payAmount ?? preview?.remaining ?? 0;
+
+  /** Done, no-show or cancelled: no more calls or texts from here. */
+  const isOver = job
+    ? job.status === 'completed' ||
+      job.status === 'no_show' ||
+      job.status === 'cancelled' ||
+      job.bookingCancelled
+    : false;
+  const carDocuments = myCars.find(car => car.id === jobCarId)?.documents ?? [];
 
   /** A team member's job: the Lead who gave it (never myself). */
   const lead =
@@ -524,13 +798,43 @@ const JobDetailScreen = ({
               </Text>
               <Text style={styles.heroMeta}>
                 Pickup {formatFromNow(job.pickupAt)}
-                {job.distanceKm ? ` · ${Math.round(job.distanceKm)} km` : ''}
-                {job.durationMinutes
-                  ? ` · ~${Math.round(job.durationMinutes)} min`
-                  : ''}
-                {job.hours ? ` · ${job.hours} h` : ''}
               </Text>
-              {job.payment.method === 'invoice' ? (
+              {job.distanceKm || job.durationMinutes || job.hours ? (
+                <View style={styles.heroChips}>
+                  {job.distanceKm ? (
+                    <Text style={styles.heroChip}>
+                      {Math.round(job.distanceKm)} km
+                    </Text>
+                  ) : null}
+                  {job.durationMinutes ? (
+                    <Text style={styles.heroChip}>
+                      ~{Math.round(job.durationMinutes)} min
+                    </Text>
+                  ) : null}
+                  {job.hours ? (
+                    <Text style={styles.heroChip}>{job.hours} h hire</Text>
+                  ) : null}
+                </View>
+              ) : null}
+              {paid ? (
+                // The green card sits under this box.
+                job.bookingCancelled ? (
+                  <Text style={styles.nothingToCollect}>
+                    {paid.tag} · Nothing to collect
+                  </Text>
+                ) : null
+              ) : inCar ? (
+                // Guide 11g: the "Collect" card sits under this box.
+                inCar.status === 'nothing' ? (
+                  <Text style={styles.nothingToCollect}>
+                    {job.payment.method === 'invoice'
+                      ? 'Company invoice · Nothing to collect'
+                      : job.payment.method === 'card'
+                      ? 'Paid by card · Nothing to collect'
+                      : 'Nothing to collect'}
+                  </Text>
+                ) : null
+              ) : job.payment.method === 'invoice' ? (
                 <Text style={styles.paidByCard}>
                   Company invoice · Nothing to collect
                 </Text>
@@ -559,6 +863,18 @@ const JobDetailScreen = ({
               ) : null}
             </View>
 
+            {inCar && !job.bookingCancelled ? (
+              <InCarCard
+                inCar={inCar}
+                timezone={timezone}
+                onMark={openMark}
+                disabled={busy !== null}
+              />
+            ) : null}
+            {paid && !job.bookingCancelled ? (
+              <PaidTripCard title={paid.title} big={paid.big} />
+            ) : null}
+
             {job.answerBy && actions.includes('accept') ? (
               <Text style={styles.answerBy}>
                 Please answer by {formatDateTime(job.answerBy, timezone)}. The
@@ -581,7 +897,7 @@ const JobDetailScreen = ({
                     <Text style={styles.label}>TEAM JOB</Text>
                     <Text style={styles.value}>From your Lead {lead.name}</Text>
                   </View>
-                  {lead.phone ? (
+                  {lead.phone && !isOver ? (
                     <TouchableOpacity
                       style={[styles.roundButton, styles.roundButtonDark]}
                       onPress={() => callNumber(lead.phone)}
@@ -606,32 +922,54 @@ const JobDetailScreen = ({
             <Card>
               <Text style={styles.label}>PASSENGER</Text>
               <View style={styles.passengerRow}>
-                <View style={styles.flex}>
-                  <Text style={styles.passengerName}>{job.passenger.name}</Text>
-                  <Text style={styles.meta}>
-                    {job.passengers} passenger{job.passengers === 1 ? '' : 's'}{' '}
-                    · {job.suitcases} suitcase{job.suitcases === 1 ? '' : 's'} ·{' '}
-                    {job.carryOns} carry-on{job.carryOns === 1 ? '' : 's'}
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>
+                    {initialsOf(job.passenger.name)}
                   </Text>
                 </View>
-                {job.passenger.phone ? (
+                <View style={styles.flex}>
+                  <Text style={styles.passengerName} numberOfLines={2}>
+                    {job.passenger.name}
+                  </Text>
+                </View>
+                {/* Calls and texts only while the job is still on. */}
+                {job.passenger.phone && !isOver ? (
                   <View style={styles.contactButtons}>
                     <TouchableOpacity
                       style={styles.roundButton}
                       onPress={() => textNumber(job.passenger.phone)}
+                      accessibilityRole="button"
                       accessibilityLabel="Text the passenger"
                     >
-                      <Text style={styles.smsText}>SMS</Text>
+                      <MessageIcon color={COLORS.brandDark} />
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.roundButton, styles.roundButtonDark]}
                       onPress={() => callNumber(job.passenger.phone)}
+                      accessibilityRole="button"
                       accessibilityLabel="Call the passenger"
                     >
                       <PhoneIcon color="#FFFFFF" />
                     </TouchableOpacity>
                   </View>
                 ) : null}
+              </View>
+              <View style={styles.facts}>
+                <Fact
+                  text={`${job.passengers} passenger${
+                    job.passengers === 1 ? '' : 's'
+                  }`}
+                />
+                <Fact
+                  text={`${job.suitcases} suitcase${
+                    job.suitcases === 1 ? '' : 's'
+                  }`}
+                />
+                <Fact
+                  text={`${job.carryOns} carry-on${
+                    job.carryOns === 1 ? '' : 's'
+                  }`}
+                />
               </View>
               {!job.passenger.phone && actions.includes('accept') ? (
                 <Text style={styles.hint}>
@@ -697,10 +1035,19 @@ const JobDetailScreen = ({
             </Card>
 
             <Card>
+              <Text style={styles.label}>ROUTE</Text>
+              <RouteMap
+                pickup={job.pickup}
+                stops={job.stops}
+                dropoff={job.dropoff}
+                status={job.status}
+              />
               <PlaceRow
                 label="PICKUP"
                 address={job.pickup.address}
                 onNavigate={() => openDirections(job.pickup)}
+                kind="pickup"
+                joined={job.stops.length > 0 || Boolean(job.dropoff)}
               />
               {job.flight ? (
                 <View style={styles.flight}>
@@ -716,6 +1063,8 @@ const JobDetailScreen = ({
                   label={`STOP ${index + 1}`}
                   address={stop.address}
                   onNavigate={() => openDirections(stop)}
+                  kind="stop"
+                  joined={index < job.stops.length - 1 || Boolean(job.dropoff)}
                 />
               ))}
               {job.dropoff ? (
@@ -723,6 +1072,7 @@ const JobDetailScreen = ({
                   label="DROP-OFF"
                   address={job.dropoff.address}
                   onNavigate={() => openDirections(job.dropoff!)}
+                  kind="dropoff"
                 />
               ) : (
                 <Text style={styles.meta}>
@@ -733,95 +1083,117 @@ const JobDetailScreen = ({
             </Card>
 
             {job.notes ? (
-              <Card>
+              <Card style={styles.noteCard}>
                 <Text style={styles.label}>NOTES FROM THE BOOKING</Text>
                 <Text style={styles.notes}>{job.notes}</Text>
               </Card>
             ) : null}
 
             {job.car ? (
-              <Card>
+              <Card style={styles.carCard}>
                 <Text style={styles.label}>YOUR CAR FOR THIS JOB</Text>
-                <Text style={styles.value}>{job.car.label}</Text>
+                <CarPhotoStrip documents={carDocuments} />
+                <View style={styles.carRow}>
+                  <View style={styles.flex}>
+                    <Text style={styles.carName} numberOfLines={2}>
+                      {job.car.year} {job.car.make} {job.car.model}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {[job.car.colour, job.car.vehicleType?.name]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                  {job.car.plate ? (
+                    <View style={styles.plate}>
+                      <Text style={styles.plateText}>{job.car.plate}</Text>
+                    </View>
+                  ) : null}
+                </View>
               </Card>
             ) : null}
 
-            <View style={styles.section}>
-              <SectionTitle>PAYMENT</SectionTitle>
-              <Card>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.value}>
-                    {PAYMENT_METHOD_LABELS[job.payment.method] ?? 'Card'}
-                  </Text>
-                  {job.payment.fare !== null ? (
-                    <Text style={styles.meta}>
-                      Booking {formatMoney(job.payment.fare)} {currency}
+            {amountsHidden ? null : (
+              <View style={styles.section}>
+                <SectionTitle>PAYMENT</SectionTitle>
+                <Card>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.value}>
+                      {PAYMENT_METHOD_LABELS[job.payment.method] ?? 'Card'}
                     </Text>
+                    {job.payment.fare !== null ? (
+                      <Text style={styles.meta}>
+                        Booking {formatMoney(job.payment.fare)} {currency}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {job.payment.lines.map((line, index) => (
+                    <MoneyRow
+                      key={`${line.code}-${index}`}
+                      label={`${line.label}${
+                        line.quantity > 1 ? ` × ${line.quantity}` : ''
+                      }${line.code === 'tax_included' ? ' (included)' : ''}`}
+                      amount={line.amount}
+                    />
+                  ))}
+                  {job.charges ? (
+                    <View style={styles.charges}>
+                      <Text style={styles.label}>AFTER-TRIP CHARGES</Text>
+                      {job.charges.waitingFee ? (
+                        <MoneyRow
+                          label={`Waiting (${job.charges.waitingMinutes} min)`}
+                          amount={job.charges.waitingFee}
+                        />
+                      ) : null}
+                      {job.charges.overtimeFee ? (
+                        <MoneyRow
+                          label={`Extra time (${job.charges.overtimeMinutes} min)`}
+                          amount={job.charges.overtimeFee}
+                        />
+                      ) : null}
+                      {job.charges.tolls ? (
+                        <MoneyRow label="Tolls" amount={job.charges.tolls} />
+                      ) : null}
+                      {job.charges.parking ? (
+                        <MoneyRow
+                          label="Parking"
+                          amount={job.charges.parking}
+                        />
+                      ) : null}
+                      {job.charges.noShowFee ? (
+                        <MoneyRow
+                          label="No-show fee"
+                          amount={job.charges.noShowFee}
+                        />
+                      ) : null}
+                      <MoneyRow
+                        label="Charges total"
+                        amount={job.charges.total}
+                      />
+                    </View>
                   ) : null}
-                </View>
-                {job.payment.lines.map((line, index) => (
-                  <MoneyRow
-                    key={`${line.code}-${index}`}
-                    label={`${line.label}${
-                      line.quantity > 1 ? ` × ${line.quantity}` : ''
-                    }${line.code === 'tax_included' ? ' (included)' : ''}`}
-                    amount={line.amount}
-                  />
-                ))}
-                {job.charges ? (
-                  <View style={styles.charges}>
-                    <Text style={styles.label}>AFTER-TRIP CHARGES</Text>
-                    {job.charges.waitingFee ? (
+                  <View style={styles.totalBox}>
+                    {job.payment.collectFare > 0 ? (
                       <MoneyRow
-                        label={`Waiting (${job.charges.waitingMinutes} min)`}
-                        amount={job.charges.waitingFee}
+                        label="Fare to collect"
+                        amount={job.payment.collectFare}
                       />
                     ) : null}
-                    {job.charges.overtimeFee ? (
+                    {job.payment.collectCharges > 0 ? (
                       <MoneyRow
-                        label={`Extra time (${job.charges.overtimeMinutes} min)`}
-                        amount={job.charges.overtimeFee}
-                      />
-                    ) : null}
-                    {job.charges.tolls ? (
-                      <MoneyRow label="Tolls" amount={job.charges.tolls} />
-                    ) : null}
-                    {job.charges.parking ? (
-                      <MoneyRow label="Parking" amount={job.charges.parking} />
-                    ) : null}
-                    {job.charges.noShowFee ? (
-                      <MoneyRow
-                        label="No-show fee"
-                        amount={job.charges.noShowFee}
+                        label="Charges to collect"
+                        amount={job.payment.collectCharges}
                       />
                     ) : null}
                     <MoneyRow
-                      label="Charges total"
-                      amount={job.charges.total}
+                      label={`Collect (${currency})`}
+                      amount={job.payment.collectTotal}
+                      strong
                     />
                   </View>
-                ) : null}
-                <View style={styles.totalBox}>
-                  {job.payment.collectFare > 0 ? (
-                    <MoneyRow
-                      label="Fare to collect"
-                      amount={job.payment.collectFare}
-                    />
-                  ) : null}
-                  {job.payment.collectCharges > 0 ? (
-                    <MoneyRow
-                      label="Charges to collect"
-                      amount={job.payment.collectCharges}
-                    />
-                  ) : null}
-                  <MoneyRow
-                    label={`Collect (${currency})`}
-                    amount={job.payment.collectTotal}
-                    strong
-                  />
-                </View>
-              </Card>
-            </View>
+                </Card>
+              </View>
+            )}
 
             {job.note ? (
               <Card>
@@ -1027,44 +1399,213 @@ const JobDetailScreen = ({
         onBack={() => setSheet(null)}
         scroll
       >
-        <View style={styles.sheet}>
-          <Text style={styles.sheetTitle}>Finish the job</Text>
-          <Text style={styles.sheetText}>
-            Did you pay any tolls or parking? They are added to the bill.
-          </Text>
-          <View style={styles.pair}>
-            <Field
-              style={styles.flex}
-              label="Tolls ($)"
-              value={tolls}
-              onChangeText={setTolls}
-              keyboardType="decimal-pad"
-              placeholder="0.00"
+        {finishStep === 'collect' && preview ? (
+          <View style={styles.sheet}>
+            <Text style={styles.sheetText}>Collect from the passenger</Text>
+            <Text
+              style={styles.collectBig}
+              accessibilityLabel={`Collect ${formatMoney(payShown)}`}
+            >
+              Collect {formatMoney(payShown)}
+            </Text>
+            <View style={styles.totalBox}>
+              {preview.amountsHidden ? null : (
+                <>
+                  {preview.charges.waitingFee > 0 ? (
+                    <MoneyRow
+                      label={`Waiting (${preview.charges.waitingMinutes} min)`}
+                      amount={preview.charges.waitingFee}
+                    />
+                  ) : null}
+                  {preview.charges.overtimeFee > 0 ? (
+                    <MoneyRow
+                      label={`Extra time (${preview.charges.overtimeMinutes} min)`}
+                      amount={preview.charges.overtimeFee}
+                    />
+                  ) : null}
+                  {preview.charges.tolls > 0 ? (
+                    <MoneyRow label="Tolls" amount={preview.charges.tolls} />
+                  ) : null}
+                  {preview.charges.parking > 0 ? (
+                    <MoneyRow
+                      label="Parking"
+                      amount={preview.charges.parking}
+                    />
+                  ) : null}
+                </>
+              )}
+              {preview.toCollect > 0 ? (
+                <MoneyRow
+                  label={
+                    preview.amountsHidden
+                      ? 'Total to collect'
+                      : 'Total for this trip'
+                  }
+                  amount={preview.toCollect}
+                />
+              ) : null}
+              {preview.received > 0 ? (
+                <MoneyRow label="Already received" amount={preview.received} />
+              ) : null}
+            </View>
+            {preview.methods.length > 1 ? (
+              <MethodChoice
+                methods={preview.methods}
+                value={payMethod}
+                onChange={setPayMethod}
+              />
+            ) : null}
+            {sheetError ? <ErrorCard message={sheetError} /> : null}
+            <PrimaryButton
+              tone="gold"
+              label="Received & finish trip"
+              loading={busy === 'completed'}
+              disabled={
+                preview.methods.length > 1 && !payMethod && busy === null
+              }
+              onPress={handleReceivedAndFinish}
             />
-            <Field
-              style={styles.flex}
-              label="Parking ($)"
-              value={parking}
-              onChangeText={setParking}
-              keyboardType="decimal-pad"
-              placeholder="0.00"
+            {!preview.required ? (
+              <Button
+                variant="text"
+                size="sm"
+                label="Finish without payment"
+                disabled={busy !== null}
+                onPress={() => complete()}
+              />
+            ) : null}
+            <Button
+              variant="text"
+              size="sm"
+              label="Change tolls or parking"
+              disabled={busy !== null}
+              onPress={() => {
+                setSheetError('');
+                setFinishStep('extras');
+              }}
             />
           </View>
-          <Field
-            label="Note for the office (optional)"
-            value={note}
-            onChangeText={setNote}
-            maxLength={500}
-            placeholder="Anything they should know"
-          />
-          {sheetError ? <ErrorCard message={sheetError} /> : null}
-          <PrimaryButton
-            tone="gold"
-            label="Complete job"
-            loading={busy === 'completed'}
-            onPress={handleFinish}
-          />
-        </View>
+        ) : finishStep === 'paid' && preview ? (
+          <View style={styles.sheet}>
+            <Text style={[styles.paidCheck, styles.center]}>
+              Paid ✓ {formatMoney(preview.received)}
+            </Text>
+            <Text style={[styles.sheetText, styles.center]}>
+              Nothing more to collect.
+            </Text>
+            {sheetError ? <ErrorCard message={sheetError} /> : null}
+            <PrimaryButton
+              tone="gold"
+              label="Finish trip"
+              loading={busy === 'completed'}
+              onPress={() => complete()}
+            />
+          </View>
+        ) : finishStep === 'nothing' ? (
+          <View style={styles.sheet}>
+            <Text style={[styles.sheetTitle, styles.center]}>
+              Nothing to collect. Finish the trip.
+            </Text>
+            {sheetError ? <ErrorCard message={sheetError} /> : null}
+            <PrimaryButton
+              tone="gold"
+              label="Finish trip"
+              loading={busy === 'completed'}
+              onPress={() => complete()}
+            />
+            <Button
+              variant="text"
+              size="sm"
+              label="Change tolls or parking"
+              disabled={busy !== null}
+              onPress={() => {
+                setSheetError('');
+                setFinishStep('extras');
+              }}
+            />
+          </View>
+        ) : (
+          <View style={styles.sheet}>
+            <Text style={styles.sheetTitle}>Finish the job</Text>
+            <Text style={styles.sheetText}>
+              Did you pay any tolls or parking? They are added to the bill.
+            </Text>
+            <View style={styles.pair}>
+              <Field
+                style={styles.flex}
+                label="Tolls ($)"
+                value={tolls}
+                onChangeText={setTolls}
+                keyboardType="decimal-pad"
+                placeholder="0.00"
+              />
+              <Field
+                style={styles.flex}
+                label="Parking ($)"
+                value={parking}
+                onChangeText={setParking}
+                keyboardType="decimal-pad"
+                placeholder="0.00"
+              />
+            </View>
+            <Field
+              label="Note for the office (optional)"
+              value={note}
+              onChangeText={setNote}
+              maxLength={500}
+              placeholder="Anything they should know"
+            />
+            {sheetError ? <ErrorCard message={sheetError} /> : null}
+            <PrimaryButton
+              tone="gold"
+              label="Complete job"
+              loading={busy === 'completed'}
+              onPress={handleFinish}
+            />
+          </View>
+        )}
+      </BottomSheet>
+
+      <BottomSheet
+        visible={sheet === 'mark' && Boolean(inCar)}
+        onBack={() => setSheet(null)}
+        scroll
+      >
+        {inCar ? (
+          <View style={styles.sheet}>
+            <Text style={styles.sheetTitle}>
+              Did you receive {formatMoney(markShown)}?
+            </Text>
+            <Text style={styles.sheetText}>
+              {inCar.methods.length > 1
+                ? 'How did the passenger pay?'
+                : 'Mark it only once you have the money.'}
+            </Text>
+            {inCar.methods.length > 1 ? (
+              <MethodChoice
+                methods={inCar.methods}
+                value={markMethod}
+                onChange={setMarkMethod}
+              />
+            ) : null}
+            {sheetError ? <ErrorCard message={sheetError} /> : null}
+            <PrimaryButton
+              tone="gold"
+              label="Yes, received"
+              loading={busy === 'mark'}
+              disabled={
+                inCar.methods.length > 1 && !markMethod && busy === null
+              }
+              onPress={handleMark}
+            />
+            <Button
+              variant="text"
+              size="sm"
+              label="Not yet"
+              onPress={() => setSheet(null)}
+            />
+          </View>
+        ) : null}
       </BottomSheet>
 
       <BottomSheet
@@ -1118,8 +1659,22 @@ const JobDetailScreen = ({
             <Text style={[styles.sheetTitle, styles.center]}>
               Job completed
             </Text>
-            {job.payment.method !== 'invoice' &&
-            job.payment.collectTotal > 0 ? (
+            {inCar?.status === 'received' ? (
+              <Text style={[styles.paidCheck, styles.center]}>
+                Received ✓ {formatMoney(inCar.received)}
+              </Text>
+            ) : inCar?.status === 'to_collect' ? (
+              <>
+                <Text style={[styles.sheetText, styles.center]}>
+                  Please collect from the passenger
+                </Text>
+                <Text style={styles.doneAmount}>
+                  {formatMoney(inCar.remaining)} {currency}
+                </Text>
+              </>
+            ) : !inCar &&
+              job.payment.method !== 'invoice' &&
+              job.payment.collectTotal > 0 ? (
               <>
                 <Text style={[styles.sheetText, styles.center]}>
                   {job.payment.method === 'in_car'
@@ -1132,14 +1687,18 @@ const JobDetailScreen = ({
               </>
             ) : (
               <Text style={[styles.sheetText, styles.center]}>
-                {job.payment.method === 'invoice'
+                {paid
+                  ? `${paid.title}${
+                      paid.big ? '' : '.'
+                    } Nothing to collect. Thank you for driving!`
+                  : job.payment.method === 'invoice'
                   ? 'Company invoice. Nothing to collect. Thank you for driving!'
                   : job.payment.method === 'card'
                   ? 'Paid by card. Nothing to collect. Thank you for driving!'
                   : 'Nothing to collect. Thank you for driving!'}
               </Text>
             )}
-            {job.charges && job.charges.total > 0 ? (
+            {!amountsHidden && job.charges && job.charges.total > 0 ? (
               <Text style={[styles.meta, styles.center]}>
                 Includes {formatMoney(job.charges.total)} after-trip charges.
               </Text>
@@ -1183,26 +1742,53 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
+  // The same dark card as "on duty" on the home screen.
   hero: {
-    backgroundColor: COLORS.brandTint,
+    backgroundColor: COLORS.brand,
+    backgroundImage:
+      'linear-gradient(150deg, #2C2C32 0%, #1C1C21 60%, #141417 100%)',
     borderWidth: 1,
-    borderColor: COLORS.brandBorder,
-    borderRadius: 22,
+    borderColor: COLORS.brand,
+    borderRadius: 24,
     padding: 20,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    elevation: 6,
   },
-  heroCancelled: { backgroundColor: COLORS.errorTint, borderColor: '#F5C2C2' },
-  leg: { fontSize: 12.5, fontWeight: '700', color: COLORS.brandDark },
+  heroCancelled: { borderWidth: 1.5, borderColor: '#F87171' },
+  leg: { fontSize: 12.5, fontWeight: '700', color: COLORS.goldLight },
   heroDay: {
     fontSize: 13,
     fontWeight: '700',
-    color: COLORS.brandDark,
-    marginTop: 14,
+    letterSpacing: 0.3,
+    color: COLORS.goldLight,
+    marginTop: 16,
   },
-  heroTime: { fontSize: 34, fontWeight: '800', color: COLORS.ink },
-  heroMeta: { fontSize: 13, color: COLORS.muted, marginTop: 2 },
+  heroTime: {
+    fontSize: 38,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    fontVariant: ['tabular-nums'],
+  },
+  heroMeta: { fontSize: 13, color: '#D9D6CF', marginTop: 2 },
+  heroChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
+  heroChip: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#F4EFE6',
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    borderRadius: 10,
+    overflow: 'hidden',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
   collect: {
     marginTop: 14,
-    backgroundColor: COLORS.brand,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(237, 205, 130, 0.35)',
     borderRadius: 16,
     paddingVertical: 12,
     paddingHorizontal: 16,
@@ -1213,12 +1799,25 @@ const styles = StyleSheet.create({
     letterSpacing: 1.3,
     color: COLORS.goldLight,
   },
+  nothingToCollect: {
+    marginTop: 14,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#D9D6CF',
+  },
+  collectBig: {
+    fontSize: 34,
+    fontWeight: '800',
+    color: COLORS.ink,
+    fontVariant: ['tabular-nums'],
+  },
+  paidCheck: { fontSize: 24, fontWeight: '800', color: COLORS.success },
   paidByCard: {
     marginTop: 14,
     alignSelf: 'flex-start',
     fontSize: 13,
     fontWeight: '700',
-    color: COLORS.brandDark,
+    color: COLORS.goldLight,
   },
   ratingRow: {
     marginTop: 12,
@@ -1226,7 +1825,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  ratingLabel: { fontSize: 12.5, fontWeight: '600', color: COLORS.muted },
+  ratingLabel: { fontSize: 12.5, fontWeight: '600', color: '#D9D6CF' },
   collectAmount: {
     fontSize: 22,
     fontWeight: '800',
@@ -1241,10 +1840,10 @@ const styles = StyleSheet.create({
     top: 6,
     height: 3,
     borderRadius: 2,
-    backgroundColor: 'rgba(0, 0, 0, 0.08)',
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
     overflow: 'hidden',
   },
-  progressFill: { height: 3, backgroundColor: COLORS.brandDark },
+  progressFill: { height: 3, backgroundColor: COLORS.goldLight },
   progressSteps: { flexDirection: 'row', justifyContent: 'space-between' },
   progressStep: { alignItems: 'center', width: 60 },
   progressDot: {
@@ -1252,19 +1851,19 @@ const styles = StyleSheet.create({
     height: 15,
     borderRadius: 8,
     borderWidth: 2,
-    borderColor: COLORS.brandBorder,
-    backgroundColor: COLORS.card,
+    borderColor: 'rgba(255, 255, 255, 0.3)',
+    backgroundColor: COLORS.brand,
   },
   progressDotDone: {
-    borderColor: COLORS.brandDark,
-    backgroundColor: COLORS.brandDark,
+    borderColor: COLORS.goldLight,
+    backgroundColor: COLORS.goldLight,
   },
   progressDotNow: {
     backgroundColor: COLORS.gold,
-    borderColor: COLORS.brandDark,
+    borderColor: '#FFFFFF',
   },
-  progressLabel: { fontSize: 10.5, color: COLORS.muted, marginTop: 6 },
-  progressLabelNow: { fontWeight: '700', color: COLORS.ink },
+  progressLabel: { fontSize: 10.5, color: '#A8A39A', marginTop: 6 },
+  progressLabelNow: { fontWeight: '700', color: '#FFFFFF' },
   answerBy: {
     fontSize: 13,
     lineHeight: 19,
@@ -1298,8 +1897,48 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chatBadgeText: { fontSize: 12, fontWeight: '800', color: COLORS.brand },
-  passengerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  passengerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 4,
+  },
   passengerName: { fontSize: 19, fontWeight: '700', color: COLORS.ink },
+  avatar: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: COLORS.brandTint,
+    borderWidth: 1,
+    borderColor: COLORS.brandBorder,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  avatarText: { fontSize: 16, fontWeight: '800', color: COLORS.brandDark },
+  facts: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
+  fact: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: COLORS.text,
+    backgroundColor: COLORS.fill,
+    borderRadius: 10,
+    overflow: 'hidden',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  msgIcon: { width: 20, height: 20, alignItems: 'center', paddingTop: 2 },
+  msgBubble: { width: 18, height: 13, borderRadius: 5, borderWidth: 2 },
+  msgTail: {
+    width: 0,
+    height: 0,
+    marginTop: -1,
+    marginLeft: -6,
+    borderLeftWidth: 3,
+    borderRightWidth: 3,
+    borderTopWidth: 4,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+  },
   contactButtons: { flexDirection: 'row', gap: 8 },
   roundButton: {
     width: 46,
@@ -1310,7 +1949,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   roundButtonDark: { backgroundColor: COLORS.brand },
-  smsText: { fontSize: 11.5, fontWeight: '800', color: COLORS.brandDark },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
   sign: {
     marginTop: 14,
@@ -1327,11 +1965,39 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     letterSpacing: 0.5,
   },
-  placeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 8,
+  placeRow: { flexDirection: 'row', alignItems: 'stretch', gap: 12 },
+  placeRail: { width: 14, alignItems: 'center' },
+  placeLineTop: { width: 2, height: 11, backgroundColor: COLORS.line },
+  placeLineOff: { backgroundColor: 'transparent' },
+  placeBody: { paddingVertical: 8, justifyContent: 'center' },
+  placeDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: COLORS.brand,
+    borderWidth: 3,
+    borderColor: COLORS.goldLight,
+  },
+  placeStop: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
+    borderColor: COLORS.muted,
+    backgroundColor: COLORS.card,
+  },
+  placeSquare: {
+    width: 11,
+    height: 11,
+    borderRadius: 3,
+    backgroundColor: COLORS.gold,
+  },
+  placeLine: {
+    flex: 1,
+    width: 2,
+    borderRadius: 1,
+    backgroundColor: COLORS.line,
+    marginTop: 3,
   },
   flight: {
     alignSelf: 'flex-start',
@@ -1343,6 +2009,24 @@ const styles = StyleSheet.create({
   },
   flightText: { fontSize: 12.5, fontWeight: '700', color: COLORS.ink },
   notes: { fontSize: 14.5, lineHeight: 21, color: COLORS.text },
+  noteCard: { borderLeftWidth: 4, borderLeftColor: COLORS.gold },
+  carCard: { gap: 10 },
+  carRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  carName: { fontSize: 16, fontWeight: '700', color: COLORS.ink },
+  plate: {
+    borderWidth: 1.5,
+    borderColor: COLORS.ink,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    backgroundColor: '#FFFFFF',
+  },
+  plateText: {
+    fontSize: 14,
+    fontWeight: '800',
+    letterSpacing: 1.5,
+    color: COLORS.ink,
+  },
   moneyRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
