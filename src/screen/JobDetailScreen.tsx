@@ -11,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import KeepAwake from '@sayem314/react-native-keep-awake';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ApiError,
@@ -729,6 +730,13 @@ const JobDetailScreen = ({
   const payShown = payAmount ?? preview?.remaining ?? 0;
 
   /** Done, no-show or cancelled: no more calls or texts from here. */
+  /** The drive is on and it is mine: map help, screen stays on. */
+  const isDriving = Boolean(
+    job &&
+      ['on_the_way', 'arrived', 'on_board'].includes(job.status) &&
+      !job.bookingCancelled &&
+      job.team?.mine !== false,
+  );
   const isOver = job
     ? job.status === 'completed' ||
       job.status === 'no_show' ||
@@ -738,6 +746,12 @@ const JobDetailScreen = ({
   const carDocuments = myCars.find(car => car.id === jobCarId)?.documents ?? [];
 
   /** A team member's job: the Lead who gave it (never myself). */
+  const chat =
+    onOpenChat && job?.chat && (job.chat.open || job.chat.messages > 0)
+      ? job.chat
+      : null;
+  // Calls and texts only while the job is still on.
+  const canCall = Boolean(job?.passenger.phone) && !isOver;
   const lead =
     job?.team?.lead && job.team.lead.id !== myId ? job.team.lead : null;
 
@@ -933,27 +947,6 @@ const JobDetailScreen = ({
                     {job.passenger.name}
                   </Text>
                 </View>
-                {/* Calls and texts only while the job is still on. */}
-                {job.passenger.phone && !isOver ? (
-                  <View style={styles.contactButtons}>
-                    <TouchableOpacity
-                      style={styles.roundButton}
-                      onPress={() => textNumber(job.passenger.phone)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Text the passenger"
-                    >
-                      <MessageIcon color={COLORS.brandDark} />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.roundButton, styles.roundButtonDark]}
-                      onPress={() => callNumber(job.passenger.phone)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Call the passenger"
-                    >
-                      <PhoneIcon color="#FFFFFF" />
-                    </TouchableOpacity>
-                  </View>
-                ) : null}
               </View>
               <View style={styles.facts}>
                 <Fact
@@ -977,38 +970,54 @@ const JobDetailScreen = ({
                   The phone number shows after you accept.
                 </Text>
               ) : null}
-              {onOpenChat &&
-              job.chat &&
-              (job.chat.open || job.chat.messages > 0) ? (
-                <Button
-                  size="sm"
-                  variant={job.chat.open ? 'dark' : 'secondary'}
-                  style={[
-                    styles.chatButton,
-                    !job.chat.open && styles.chatButtonQuiet,
-                  ]}
-                  label={job.chat.open ? 'Message customer' : 'View messages'}
-                  accessibilityLabel={
-                    job.chat.unread > 0
-                      ? `${
-                          job.chat.open ? 'Message customer' : 'View messages'
-                        }, ${job.chat.unread} unread`
-                      : undefined
-                  }
-                  icon={
-                    job.chat.unread > 0 ? (
-                      <View style={styles.chatBadge}>
-                        <Text
-                          style={styles.chatBadgeText}
-                          maxFontSizeMultiplier={BUTTON_MAX_FONT_SCALE}
-                        >
-                          {job.chat.unread > 99 ? '99+' : job.chat.unread}
-                        </Text>
-                      </View>
-                    ) : undefined
-                  }
-                  onPress={onOpenChat}
-                />
+              {chat || canCall ? (
+                <ButtonRow style={styles.contactRow}>
+                  {chat ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label={chat.open ? 'Message' : 'View messages'}
+                      accessibilityLabel={`${
+                        chat.open ? 'Message the passenger' : 'View messages'
+                      }${chat.unread > 0 ? `, ${chat.unread} unread` : ''}`}
+                      icon={
+                        chat.unread > 0 ? (
+                          <View style={styles.chatBadge}>
+                            <Text
+                              style={styles.chatBadgeText}
+                              maxFontSizeMultiplier={BUTTON_MAX_FONT_SCALE}
+                            >
+                              {chat.unread > 99 ? '99+' : chat.unread}
+                            </Text>
+                          </View>
+                        ) : (
+                          <MessageIcon color={COLORS.brandDark} />
+                        )
+                      }
+                      onPress={() => onOpenChat?.()}
+                    />
+                  ) : canCall ? (
+                    // No chat for this job: a text message instead.
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label="Message"
+                      accessibilityLabel="Text the passenger"
+                      icon={<MessageIcon color={COLORS.brandDark} />}
+                      onPress={() => textNumber(job.passenger.phone)}
+                    />
+                  ) : null}
+                  {canCall ? (
+                    <Button
+                      size="sm"
+                      variant="dark"
+                      label="Call"
+                      accessibilityLabel="Call the passenger"
+                      icon={<PhoneIcon color="#FFFFFF" />}
+                      onPress={() => callNumber(job.passenger.phone)}
+                    />
+                  ) : null}
+                </ButtonRow>
               ) : null}
               <View style={styles.tags}>
                 {job.meetGreet ? (
@@ -1037,14 +1046,19 @@ const JobDetailScreen = ({
 
             <Card>
               <Text style={styles.label}>ROUTE</Text>
-              {['on_the_way', 'arrived', 'on_board'].includes(job.status) &&
-              !job.bookingCancelled ? (
-                <LiveShareNotice jobId={job.id} />
+              {isDriving ? (
+                <>
+                  {/* The phone must not lock while the map is needed. */}
+                  <KeepAwake />
+                  <LiveShareNotice jobId={job.id} />
+                </>
               ) : null}
               <RouteMap
                 jobId={job.id}
                 pickup={job.pickup}
                 stops={job.stops}
+                stopsDone={job.stopsDone ?? 0}
+                canDrive={isDriving}
                 dropoff={job.dropoff}
                 status={job.status}
                 pickupAt={job.pickupAt}
@@ -1892,8 +1906,6 @@ const styles = StyleSheet.create({
   },
   meta: { fontSize: 13, color: COLORS.muted, marginTop: 3 },
   hint: { fontSize: 12.5, color: COLORS.muted, marginTop: 10 },
-  chatButton: { marginTop: 14 },
-  chatButtonQuiet: { backgroundColor: COLORS.brandTint },
   chatBadge: {
     minWidth: 22,
     height: 22,
@@ -1946,7 +1958,7 @@ const styles = StyleSheet.create({
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
   },
-  contactButtons: { flexDirection: 'row', gap: 8 },
+  contactRow: { marginTop: 14 },
   roundButton: {
     width: 46,
     height: 46,

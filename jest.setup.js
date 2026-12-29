@@ -36,7 +36,9 @@ jest.mock('react-native-maps', () => ({
 global.fetch = jest.fn(() => new Promise(() => {}));
 
 /* Firebase native modules are not available in Jest. */
-jest.mock('@react-native-firebase/app', () => ({ getApp: jest.fn(() => ({})) }));
+jest.mock('@react-native-firebase/app', () => ({
+  getApp: jest.fn(() => ({})),
+}));
 jest.mock('@react-native-firebase/messaging', () => ({
   AuthorizationStatus: { AUTHORIZED: 1, PROVISIONAL: 2 },
   getMessaging: jest.fn(() => ({})),
@@ -84,4 +86,10 @@ jest.mock('@notifee/react-native', () => ({
   AndroidVisibility: { PUBLIC: 1 },
   EventType: { PRESS: 1 },
   AndroidForegroundServiceType: { FOREGROUND_SERVICE_TYPE_LOCATION: 8 },
+}));
+
+/* Keeping the screen on is native. */
+jest.mock('@sayem314/react-native-keep-awake', () => ({
+  __esModule: true,
+  default: () => null,
 }));

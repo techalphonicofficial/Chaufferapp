@@ -216,6 +216,8 @@ export type Job = {
   answerBy: string | null;
   pickup: Place;
   stops: Place[];
+  /** How many of the stops are finished. */
+  stopsDone?: number;
   dropoff: Place | null;
   airportPickup: boolean;
   flight: { airline: string | null; number: string } | null;

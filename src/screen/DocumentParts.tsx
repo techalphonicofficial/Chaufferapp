@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Image,
   ImageStyle,
-  ScrollView,
   StyleProp,
   StyleSheet,
   Text,
@@ -114,7 +113,7 @@ const StripPhoto = ({
   );
 };
 
-/** The car's photos side by side (nothing when there are none). */
+/** One photo of the car, the outside first (nothing when there are none). */
 export const CarPhotoStrip = ({
   documents,
 }: {
@@ -124,20 +123,7 @@ export const CarPhotoStrip = ({
   if (!photos.length) {
     return null;
   }
-  if (photos.length === 1) {
-    return <StripPhoto doc={photos[0]} single />;
-  }
-  return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.strip}
-    >
-      {photos.map(doc => (
-        <StripPhoto key={doc.id} doc={doc} single={false} />
-      ))}
-    </ScrollView>
-  );
+  return <StripPhoto key={photos[0].id} doc={photos[0]} single />;
 };
 
 /** "3 of 4 ready" ring-less summary bar. */

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { apiClient, ApiError, ENDPOINTS, formatDateTime } from '../api';
+import type { TripRoute } from '../location/useTripRoute';
 import { useAppConfigStore } from './useAppConfigStore';
 import type {
   ActionResult,
@@ -21,15 +22,7 @@ type JobList = {
 
 type JobsPage = { data: Job[]; nextCursor: string | null; counts: JobCounts };
 
-export type TripRoute = {
-  path: string | null;
-  live: {
-    to: 'pickup' | 'dropoff';
-    path: string;
-    km: number;
-    minutes: number;
-  } | null;
-};
+export type { TripRoute };
 
 export type LiveAccess = {
   token: string;
@@ -141,6 +134,8 @@ type JobsStoreState = {
     id: string,
     car: { lat: number; lng: number } | null,
   ) => Promise<TripRoute>;
+  /** During the ride: so many stops are finished now. */
+  setStopsDone: (id: string, done: number) => Promise<ActionResult>;
   /** POST …/payment-received: amount = payment.inCar.remaining shown. */
   markPaymentReceived: (
     id: string,
@@ -291,6 +286,20 @@ export const useJobsStore = create<JobsStoreState>((set, get) => {
       } catch (err: unknown) {
         handleGone(id, err);
         return failure(err, 'Could not decline the job.');
+      }
+    },
+
+    setStopsDone: async (id, done) => {
+      try {
+        const response = await apiClient.post<{ data: Job }>(
+          ENDPOINTS.JOBS.stopsDone(id),
+          { done },
+        );
+        remember(response.data);
+        return { ok: true };
+      } catch (err: unknown) {
+        handleGone(id, err);
+        return failure(err, 'Could not save the stop.');
       }
     },
 

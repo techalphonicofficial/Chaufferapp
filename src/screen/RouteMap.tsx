@@ -1,5 +1,5 @@
-import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import {
   clockIn,
   distanceText,
@@ -9,40 +9,55 @@ import {
 } from '../location/useTripRoute';
 import { useJobsStore, useLiveShareStore } from '../store';
 import type { JobStatus, Place } from '../store';
-import TripMap, { MapInfo, MapPin } from './TripMap';
+import { openDirections } from './parts';
+import TripMap, { MapInfo, MapPin, MapTurn } from './TripMap';
+import { Button, ButtonRow, COLORS } from './ui';
 
 /**
  * The chauffeur's map: on the way only the road to the pickup, after that the
- * ride to the drop-off. Never both at once.
+ * ride: next stop, then the drop-off. Shows the next turn and the speed;
+ * "Navigate" opens Google Maps with voice.
  */
 const RouteMap = ({
   jobId,
   pickup,
   stops,
+  stopsDone,
   dropoff,
   status,
   pickupAt,
+  canDrive,
 }: {
   jobId: string;
   pickup: Place;
   stops: Place[];
+  stopsDone: number;
   dropoff?: Place | null;
   status: JobStatus;
   pickupAt: string;
+  /** false: finished, cancelled, or someone else drives. */
+  canDrive: boolean;
 }) => {
   const car = useLiveShareStore(state =>
     state.jobId === jobId ? state.position : null,
   );
   const loadRoute = useJobsStore(state => state.loadRoute);
-  const step = `${jobId}:${status}`;
-  const { ride, toTarget, live } = useTripRoute(
+  const setStopsDone = useJobsStore(state => state.setStopsDone);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const step = `${jobId}:${status}:${stopsDone}`;
+  const { ride, toTarget, live, turn } = useTripRoute(
     point => loadRoute(jobId, point),
     step,
     car,
+    true,
   );
 
   const toPickup = status === 'on_the_way';
   const onBoard = status === 'on_board';
+  const nextStop = onBoard ? stops[stopsDone] : undefined;
+  /** The place the car has to reach now. */
+  const target = toPickup ? pickup : onBoard ? nextStop ?? dropoff : null;
   const pins: MapPin[] = [
     ...(onBoard
       ? []
@@ -57,12 +72,14 @@ const RouteMap = ({
     ...(toPickup
       ? []
       : [
-          ...stops.map((place, index) => ({
-            key: `stop-${index}`,
-            label: `Stop ${index + 1}`,
-            kind: 'stop' as const,
-            place,
-          })),
+          ...stops
+            .map((place, index) => ({
+              key: `stop-${index}`,
+              label: `Stop ${index + 1}`,
+              kind: 'stop' as const,
+              place,
+            }))
+            .slice(onBoard ? stopsDone : 0),
           ...(dropoff
             ? [
                 {
@@ -84,7 +101,11 @@ const RouteMap = ({
     if (live) {
       return {
         title: `${minutesText(live.minutes)} to ${
-          live.to === 'pickup' ? 'pickup' : 'drop-off'
+          live.to === 'pickup'
+            ? 'pickup'
+            : live.to === 'stop'
+            ? `stop ${stopsDone + 1}`
+            : 'drop-off'
         }`,
         text: `${distanceText(live.km)} · arriving ${clockIn(live.minutes)}`,
         badge:
@@ -102,10 +123,30 @@ const RouteMap = ({
       return { title: 'You are at the pickup', text: pickup.address };
     }
     if (onBoard) {
-      return { title: 'Ride in progress', text: dropoff?.address };
+      return { title: 'Ride in progress', text: target?.address };
     }
     return null;
   })();
+
+  const mapTurn: MapTurn | null =
+    canDrive && turn
+      ? {
+          type: turn.type,
+          distance:
+            turn.metres < 30 ? 'Now' : `In ${distanceText(turn.metres / 1000)}`,
+          text: turn.text,
+        }
+      : null;
+
+  const handleStopDone = async () => {
+    setSaving(true);
+    setError('');
+    const result = await setStopsDone(jobId, stopsDone + 1);
+    setSaving(false);
+    if (!result.ok) {
+      setError(result.message);
+    }
+  };
 
   return (
     <View style={styles.space}>
@@ -117,6 +158,36 @@ const RouteMap = ({
         drivesRoad={toPickup || onBoard}
         info={info}
         carTitle="You"
+        headingUp
+        turn={mapTurn}
+        speed={
+          canDrive && car && (toPickup || onBoard)
+            ? Math.round((car.speed ?? 0) * 3.6)
+            : undefined
+        }
+        footer={
+          canDrive && target ? (
+            <View style={styles.footer}>
+              <ButtonRow>
+                {nextStop ? (
+                  <Button
+                    variant="secondary"
+                    label={`Stop ${stopsDone + 1} done`}
+                    loading={saving}
+                    onPress={handleStopDone}
+                  />
+                ) : null}
+                <Button
+                  variant="dark"
+                  label="Navigate"
+                  accessibilityLabel="Open Google Maps with voice directions"
+                  onPress={() => openDirections(target)}
+                />
+              </ButtonRow>
+              {error ? <Text style={styles.error}>{error}</Text> : null}
+            </View>
+          ) : null
+        }
       />
     </View>
   );
@@ -124,6 +195,8 @@ const RouteMap = ({
 
 const styles = StyleSheet.create({
   space: { marginTop: 12, marginBottom: 10 },
+  footer: { padding: 12, gap: 8 },
+  error: { fontSize: 13, color: COLORS.error },
 });
 
 export default RouteMap;
