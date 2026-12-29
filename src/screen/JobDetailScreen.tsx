@@ -36,6 +36,7 @@ import { InCarCard, MethodChoice, onlyMethod, PaidTripCard } from './collect';
 import { CarPhotoStrip } from './DocumentParts';
 import HandOffSheet from './HandOffSheet';
 import { Pop, SOFT_LANDING } from './motion';
+import LiveShareNotice from './LiveShareNotice';
 import RouteMap from './RouteMap';
 import {
   callNumber,
@@ -1036,11 +1037,17 @@ const JobDetailScreen = ({
 
             <Card>
               <Text style={styles.label}>ROUTE</Text>
+              {['on_the_way', 'arrived', 'on_board'].includes(job.status) &&
+              !job.bookingCancelled ? (
+                <LiveShareNotice jobId={job.id} />
+              ) : null}
               <RouteMap
+                jobId={job.id}
                 pickup={job.pickup}
                 stops={job.stops}
                 dropoff={job.dropoff}
                 status={job.status}
+                pickupAt={job.pickupAt}
               />
               <PlaceRow
                 label="PICKUP"

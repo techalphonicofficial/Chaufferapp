@@ -21,6 +21,16 @@ type JobList = {
 
 type JobsPage = { data: Job[]; nextCursor: string | null; counts: JobCounts };
 
+export type TripRoute = {
+  path: string | null;
+  live: {
+    to: 'pickup' | 'dropoff';
+    path: string;
+    km: number;
+    minutes: number;
+  } | null;
+};
+
 export type LiveAccess = {
   token: string;
   databaseUrl: string;
@@ -126,6 +136,11 @@ type JobsStoreState = {
    * 503 live_tracking_off (office has it off: drive normally), 400 not_driving.
    */
   requestLive: (id: string) => Promise<LiveAccess>;
+  /** The road of the job; with the car position also distance and time to go. */
+  loadRoute: (
+    id: string,
+    car: { lat: number; lng: number } | null,
+  ) => Promise<TripRoute>;
   /** POST …/payment-received: amount = payment.inCar.remaining shown. */
   markPaymentReceived: (
     id: string,
@@ -326,6 +341,14 @@ export const useJobsStore = create<JobsStoreState>((set, get) => {
     requestLive: async id => {
       const response = await apiClient.post<{ data: LiveAccess }>(
         ENDPOINTS.JOBS.live(id),
+      );
+      return response.data;
+    },
+
+    loadRoute: async (id, car) => {
+      const query = car ? `?lat=${car.lat}&lng=${car.lng}` : '';
+      const response = await apiClient.get<{ data: TripRoute }>(
+        `${ENDPOINTS.JOBS.route(id)}${query}`,
       );
       return response.data;
     },

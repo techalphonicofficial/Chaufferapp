@@ -28,6 +28,7 @@ jest.mock('react-native-maps', () => ({
   __esModule: true,
   default: 'MapView',
   Marker: 'Marker',
+  Polyline: 'Polyline',
   PROVIDER_GOOGLE: 'google',
 }));
 
@@ -64,6 +65,7 @@ jest.mock('@react-native-community/geolocation', () => ({
   setRNConfiguration: jest.fn(),
   requestAuthorization: jest.fn(),
   watchPosition: jest.fn(() => 1),
+  getCurrentPosition: jest.fn(),
   clearWatch: jest.fn(),
 }));
 jest.mock('@notifee/react-native', () => ({

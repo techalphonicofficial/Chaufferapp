@@ -32,3 +32,4 @@ export * from './useAgreementStore';
 export * from './useTeamStore';
 export * from './useHistoryStore';
 export * from './useWalletStore';
+export * from './useLiveShareStore';

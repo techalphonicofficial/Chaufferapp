@@ -29,11 +29,20 @@ import {
   serverTimestamp,
   set,
 } from '@react-native-firebase/database';
-import { Alert, PermissionsAndroid, Platform } from 'react-native';
+import {
+  Alert,
+  AppState,
+  Linking,
+  PermissionsAndroid,
+  Platform,
+} from 'react-native';
 import { ApiError } from '../api';
 import type { Job, JobStatus } from '../store/types';
 import { useJobsStore } from '../store/useJobsStore';
 import type { LiveAccess } from '../store/useJobsStore';
+import { useLiveShareStore } from '../store/useLiveShareStore';
+import type { LiveShareStatus } from '../store/useLiveShareStore';
+import { bearingBetween, metresBetween } from './geo';
 
 const LIVE_STATUSES: JobStatus[] = ['on_the_way', 'arrived', 'on_board'];
 export const isLiveStatus = (status: JobStatus | undefined) =>
@@ -47,8 +56,16 @@ const STILL_INTERVAL_MS = 30000;
 const STILL_SPEED = 1;
 /** Ask for a new Firebase token this long before the old one runs out. */
 const RENEW_BEFORE_MS = 5 * 60000;
-/** If /live fails for another reason (network), try again after this. */
-const RETRY_MS = 60000;
+/** Anything that failed (network, office setup, GPS off) is tried again after this. */
+const RETRY_MS = 20000;
+/** A renewed token never sooner than this. */
+const MIN_RENEW_MS = 60000;
+/** A write with no answer for this long: the phone has no internet. */
+const NO_ANSWER_MS = 20000;
+/** Less than this (metres) between two positions is GPS noise, not driving. */
+const NOISE_M = 4;
+/** Faster than this (m/s, 250 km/h) is a GPS jump, not a speed. */
+const MAX_SPEED = 70;
 /** Reload the job now and then: the office may move it on from the admin panel. */
 const CHECK_JOB_MS = 2 * 60000;
 
@@ -63,20 +80,34 @@ type Session = {
   renewTimer: ReturnType<typeof setTimeout> | null;
   heartbeat: ReturnType<typeof setInterval> | null;
   checkTimer: ReturnType<typeof setInterval> | null;
+  gpsTimer: ReturnType<typeof setTimeout> | null;
   lastFix: GeolocationResponse | null;
+  heading: number;
+  speed: number;
   lastWriteAt: number;
+  /** When the oldest write without an answer was sent. */
+  waitingSince: number | null;
   stopped: boolean;
 };
 
 let session: Session | null = null;
-/** Jobs where the office has live tracking off: do not ask again (503). */
-const trackingOff = new Set<string>();
-/** Jobs where the chauffeur said no to location: do not ask again this run. */
+/** Jobs where the chauffeur said no to location: ask again only from the button or after they allow it. */
 const permissionDenied = new Set<string>();
-/** Jobs the API called not_driving: wait a minute before trying again. */
+/** Jobs that could not start: wait a moment before trying again. */
 const pausedUntil = new Map<string, number>();
+let restartTimer: ReturnType<typeof setTimeout> | null = null;
 
 const log = (...args: unknown[]) => console.log('[live]', ...args);
+
+const show = (status: LiveShareStatus, detail: string | null = null) =>
+  useLiveShareStore.setState({ status, detail });
+
+const errorCode = (err: unknown): string => {
+  const e = err as { code?: unknown; message?: unknown } | null;
+  return String(e?.code ?? e?.message ?? err ?? 'unknown').slice(0, 80);
+};
+const isNetworkError = (err: unknown) =>
+  /network|timeout|unavailable/i.test(errorCode(err));
 
 // ---------------------------------------------------------------- permission
 
@@ -97,13 +128,16 @@ const configureGeolocation = () => {
 const PERMISSION_REASON =
   'Your passenger sees your car on a map while you drive to them and during the ride.';
 
-/** Asks for location with a clear reason. True when it can be used. */
-const askLocationPermission = async (): Promise<boolean> => {
+type LocationAnswer = 'allowed' | 'approximate' | 'denied';
+
+/** Asks for location with a clear reason. */
+const askLocationPermission = async (): Promise<LocationAnswer> => {
   configureGeolocation();
   if (Platform.OS === 'android') {
     const fine = PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION;
+    const coarse = PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION;
     if (await PermissionsAndroid.check(fine)) {
-      return true;
+      return 'allowed';
     }
     // Say why first, then the system asks.
     await new Promise<void>(resolve =>
@@ -114,18 +148,18 @@ const askLocationPermission = async (): Promise<boolean> => {
         { cancelable: true, onDismiss: () => resolve() },
       ),
     );
-    const result = await PermissionsAndroid.request(fine, {
-      title: 'Share your location',
-      message: PERMISSION_REASON,
-      buttonPositive: 'Allow',
-      buttonNegative: 'Not now',
-    });
-    return result === PermissionsAndroid.RESULTS.GRANTED;
+    // Android 12+ needs both in one question, else "Precise" cannot be chosen.
+    const result = await PermissionsAndroid.requestMultiple([fine, coarse]);
+    const granted = PermissionsAndroid.RESULTS.GRANTED;
+    if (result[fine] === granted) {
+      return 'allowed';
+    }
+    return result[coarse] === granted ? 'approximate' : 'denied';
   }
   return new Promise(resolve => {
     Geolocation.requestAuthorization(
-      () => resolve(true),
-      () => resolve(false),
+      () => resolve('allowed'),
+      () => resolve('denied'),
     );
   });
 };
@@ -215,48 +249,70 @@ const firebaseSignOut = async () => {
   }
 };
 
-/** Heading in degrees from one point to the next (when the GPS gives none). */
-const bearing = (from: GeolocationResponse, to: GeolocationResponse) => {
-  const rad = Math.PI / 180;
-  const lat1 = from.coords.latitude * rad;
-  const lat2 = to.coords.latitude * rad;
-  const dLng = (to.coords.longitude - from.coords.longitude) * rad;
-  const y = Math.sin(dLng) * Math.cos(lat2);
-  const x =
-    Math.cos(lat1) * Math.sin(lat2) -
-    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
-  return (Math.atan2(y, x) / rad + 360) % 360;
-};
+const pointOf = (fix: GeolocationResponse) => ({
+  lat: Number(fix.coords.latitude),
+  lng: Number(fix.coords.longitude),
+});
 
-const validNumber = (value: number | null | undefined) =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+/**
+ * Speed and direction of the car. Many Android phones send 0 for both when they
+ * do not know them, so they are worked out from the last two positions then.
+ */
+const updateMotion = (s: Session, fix: GeolocationResponse) => {
+  const previous = s.lastFix;
+  const moved = previous ? metresBetween(pointOf(previous), pointOf(fix)) : 0;
+  const seconds = previous ? (fix.timestamp - previous.timestamp) / 1000 : 0;
+  const gpsSpeed = fix.coords.speed;
+  const gpsHeading = fix.coords.heading;
+  if (typeof gpsSpeed === 'number' && gpsSpeed > 0) {
+    s.speed = gpsSpeed;
+  } else {
+    s.speed =
+      moved > NOISE_M && seconds > 0 ? Math.min(moved / seconds, MAX_SPEED) : 0;
+  }
+  // Standing still keeps the last direction: the car must not spin on the map.
+  if (s.speed >= STILL_SPEED) {
+    if (typeof gpsHeading === 'number' && gpsHeading > 0) {
+      s.heading = gpsHeading % 360;
+    } else if (previous && moved > NOISE_M) {
+      s.heading = bearingBetween(pointOf(previous), pointOf(fix));
+    }
+  }
+};
 
 /** Exactly { lat, lng, heading, speed, at }: the database rules reject anything else. */
 const writePosition = async (s: Session, fix: GeolocationResponse) => {
   if (!s.access || s.stopped) {
     return;
   }
-  const previous = s.lastFix;
-  const heading = validNumber(fix.coords.heading)
-    ? (fix.coords.heading as number)
-    : previous
-    ? bearing(previous, fix)
-    : 0;
-  const speed = validNumber(fix.coords.speed)
-    ? (fix.coords.speed as number)
-    : 0;
   s.lastWriteAt = Date.now();
+  s.waitingSince = s.waitingSince ?? s.lastWriteAt;
   try {
     const db = getDatabase(getApp(), s.access.databaseUrl);
     await set(ref(db, s.access.path), {
       lat: Number(fix.coords.latitude),
       lng: Number(fix.coords.longitude),
-      heading: Math.round(heading * 10) / 10,
-      speed: Math.round(speed * 10) / 10,
+      heading: Math.round(s.heading * 10) / 10,
+      speed: Math.round(s.speed * 10) / 10,
       at: serverTimestamp(),
     });
+    if (!s.stopped) {
+      s.waitingSince = null;
+      useLiveShareStore.setState({
+        status: 'sharing',
+        detail: null,
+        lastSentAt: Date.now(),
+      });
+    }
   } catch (err) {
     log('write failed', err);
+    if (!s.stopped) {
+      s.waitingSince = null;
+      // The rules said no, or the sign-in ended: get a fresh one.
+      show('refused', errorCode(err));
+      s.access = null;
+      retryAccess(s);
+    }
   }
 };
 
@@ -264,11 +320,18 @@ const onFix = (s: Session, fix: GeolocationResponse) => {
   if (s.stopped) {
     return;
   }
-  const moving = validNumber(fix.coords.speed)
-    ? (fix.coords.speed as number) >= STILL_SPEED
-    : true;
+  if (s.gpsTimer) {
+    clearTimeout(s.gpsTimer);
+    s.gpsTimer = null;
+  }
+  updateMotion(s, fix);
+  useLiveShareStore.setState({
+    position: { ...pointOf(fix), heading: s.heading, speed: s.speed },
+  });
+  const moving = s.speed >= STILL_SPEED;
   const wait = moving ? MOVING_INTERVAL_MS : STILL_INTERVAL_MS;
-  if (Date.now() - s.lastWriteAt >= wait) {
+  // A little early is fine: fixes do not come exactly every 5 s.
+  if (Date.now() - s.lastWriteAt >= wait - 500) {
     writePosition(s, fix);
   }
   // Keep the newest fix for the heading and the heartbeat, even when skipped.
@@ -281,28 +344,107 @@ const onFix = (s: Session, fix: GeolocationResponse) => {
   }
 };
 
+const startGps = (s: Session) => {
+  if (s.stopped) {
+    return;
+  }
+  const onError = (err: { code?: number; message?: string }) => {
+    log('gps error', err?.code, err?.message);
+    if (s.stopped) {
+      return;
+    }
+    if (err?.code === 1) {
+      permissionDenied.add(s.jobId);
+      stopSharing();
+      show('no_permission');
+      return;
+    }
+    // 3 = no position in time: the watch goes on by itself.
+    if (err?.code !== 2) {
+      return;
+    }
+    show('gps_off', err.message ?? null);
+    // A tunnel: the watch goes on and a new fix clears this timer. Location
+    // switched off: Android ended the watch, so start it again.
+    if (!s.gpsTimer) {
+      s.gpsTimer = setTimeout(() => {
+        s.gpsTimer = null;
+        if (s.watchId !== null) {
+          Geolocation.clearWatch(s.watchId);
+          s.watchId = null;
+        }
+        startGps(s);
+      }, RETRY_MS);
+    }
+  };
+  s.watchId = Geolocation.watchPosition(fix => onFix(s, fix), onError, {
+    enableHighAccuracy: true,
+    distanceFilter: 5,
+    interval: MOVING_INTERVAL_MS,
+    fastestInterval: MOVING_INTERVAL_MS / 2,
+    maximumAge: 10000,
+  });
+  // Indoors the first exact position can take minutes: begin with a rough one.
+  if (!s.lastFix) {
+    Geolocation.getCurrentPosition(
+      fix => {
+        if (!s.lastFix) {
+          onFix(s, fix);
+        }
+      },
+      err => log('first position', err?.code, err?.message),
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 },
+    );
+  }
+};
+
 const startWatching = (s: Session) => {
   configureGeolocation();
-  s.watchId = Geolocation.watchPosition(
-    fix => onFix(s, fix),
-    err => log('gps error', err?.message),
-    {
-      enableHighAccuracy: true,
-      distanceFilter: 25,
-      interval: MOVING_INTERVAL_MS,
-      fastestInterval: MOVING_INTERVAL_MS,
-      maximumAge: 10000,
-    },
-  );
-  // Standing still sends no new fixes: repeat the last one now and then.
+  if (s.access) {
+    show('waiting_gps');
+  }
+  startGps(s);
   s.heartbeat = setInterval(() => {
-    if (s.lastFix && Date.now() - s.lastWriteAt >= STILL_INTERVAL_MS) {
+    if (s.waitingSince && Date.now() - s.waitingSince > NO_ANSWER_MS) {
+      show('no_network');
+    }
+    // Standing still sends no new fixes: repeat the last one now and then.
+    // Not while the GPS is gone: an old position must not look new.
+    if (
+      s.lastFix &&
+      !s.gpsTimer &&
+      Date.now() - s.lastWriteAt >= STILL_INTERVAL_MS
+    ) {
+      s.speed = 0;
       writePosition(s, s.lastFix);
     }
-  }, STILL_INTERVAL_MS);
+  }, 10000);
 };
 
 // ------------------------------------------------------------------ session
+
+/** Tries for a new sign-in in a moment. */
+const retryAccess = (s: Session) => {
+  if (s.stopped) {
+    return;
+  }
+  if (s.renewTimer) {
+    clearTimeout(s.renewTimer);
+  }
+  s.renewTimer = setTimeout(() => renewAccess(s), RETRY_MS);
+};
+
+/** This job cannot share now (office setup, status): look at it again in a moment. */
+const pauseJob = (jobId: string) => {
+  pausedUntil.set(jobId, Date.now() + RETRY_MS);
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+  }
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
+    syncWithJobs(useJobsStore.getState().jobs);
+  }, RETRY_MS + 500);
+};
 
 /**
  * Gets a token. false = live tracking cannot run for this job (office has it
@@ -316,20 +458,16 @@ const renewAccess = async (s: Session): Promise<boolean> => {
     clearTimeout(s.renewTimer);
     s.renewTimer = null;
   }
-  const scheduleRetry = () => {
-    if (!s.stopped) {
-      s.renewTimer = setTimeout(() => renewAccess(s), RETRY_MS);
-    }
-  };
-
   let access: LiveAccess;
   try {
     access = await useJobsStore.getState().requestLive(s.jobId);
   } catch (err) {
     if (err instanceof ApiError && err.code === 'live_tracking_off') {
-      // The office has not switched it on: drive normally, no error.
-      trackingOff.add(s.jobId);
+      // The office has not switched it on: drive normally. They may do it
+      // during the trip, so keep looking.
       stopSharing();
+      show('off');
+      pauseJob(s.jobId);
       return false;
     }
     if (
@@ -337,15 +475,19 @@ const renewAccess = async (s: Session): Promise<boolean> => {
       (err.code === 'not_driving' || err.status === 404)
     ) {
       // The job is not live any more: reload it, the store decides the rest.
-      pausedUntil.set(s.jobId, Date.now() + RETRY_MS);
+      stopSharing();
+      pauseJob(s.jobId);
       useJobsStore
         .getState()
         .fetchJob(s.jobId)
         .catch(() => {});
-      stopSharing();
       return false;
     }
-    scheduleRetry();
+    log('no access', err);
+    if (!s.access) {
+      show('no_network', errorCode(err));
+    }
+    retryAccess(s);
     // Network trouble: keep going, positions are written once a token comes.
     return true;
   }
@@ -357,14 +499,29 @@ const renewAccess = async (s: Session): Promise<boolean> => {
     await firebaseSignIn(access);
   } catch (err) {
     log('firebase sign-in failed', err);
-    scheduleRetry();
+    if (!s.access) {
+      show(isNetworkError(err) ? 'no_network' : 'refused', errorCode(err));
+    }
+    retryAccess(s);
     // Network trouble: keep going, positions are written once a token comes.
     return true;
   }
+  if (s.stopped) {
+    return false;
+  }
+  const first = !s.access;
   s.access = access;
+  if (first) {
+    if (s.lastFix) {
+      // Positions were already coming: put the car on the map at once.
+      writePosition(s, s.lastFix);
+    } else {
+      show('waiting_gps');
+    }
+  }
   const renewIn = Math.max(
     new Date(access.expiresAt).getTime() - Date.now() - RENEW_BEFORE_MS,
-    RETRY_MS,
+    MIN_RENEW_MS,
   );
   s.renewTimer = setTimeout(() => {
     // Check the job is still live before asking for a new token.
@@ -394,7 +551,6 @@ const startSharing = async (job: Job) => {
     await stopSharing();
   }
   if (
-    trackingOff.has(job.id) ||
     permissionDenied.has(job.id) ||
     (pausedUntil.get(job.id) ?? 0) > Date.now()
   ) {
@@ -408,25 +564,37 @@ const startSharing = async (job: Job) => {
     renewTimer: null,
     heartbeat: null,
     checkTimer: null,
+    gpsTimer: null,
     lastFix: null,
+    heading: 0,
+    speed: 0,
     lastWriteAt: 0,
+    waitingSince: null,
     stopped: false,
   };
   session = s;
   log('start', job.bookingNumber);
+  useLiveShareStore.setState({
+    jobId: job.id,
+    status: 'connecting',
+    detail: null,
+    lastSentAt: null,
+    position: null,
+  });
 
   // Token first: when the office has it off, never ask for location.
   const ok = await renewAccess(s);
   if (!ok || s.stopped) {
     return;
   }
-  const allowed = await askLocationPermission();
+  const answer = await askLocationPermission();
   if (s.stopped) {
     return;
   }
-  if (!allowed) {
+  if (answer !== 'allowed') {
     permissionDenied.add(job.id);
     stopSharing();
+    show(answer === 'approximate' ? 'approximate' : 'no_permission');
     return;
   }
   await startForegroundService(job.bookingNumber);
@@ -452,6 +620,10 @@ export const stopSharing = async () => {
   }
   session = null;
   s.stopped = true;
+  useLiveShareStore.setState({ status: 'idle', detail: null, position: null });
+  if (s.gpsTimer) {
+    clearTimeout(s.gpsTimer);
+  }
   log('stop', s.bookingNumber);
   if (s.watchId !== null) {
     Geolocation.clearWatch(s.watchId);
@@ -488,6 +660,39 @@ const syncWithJobs = (jobs: Record<string, Job>) => {
   }
 };
 
+/** Location was allowed in the phone's settings: start without a tap. */
+const checkPermissionAgain = async () => {
+  if (permissionDenied.size === 0 || Platform.OS !== 'android') {
+    return;
+  }
+  const allowed = await PermissionsAndroid.check(
+    PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+  );
+  if (allowed) {
+    permissionDenied.clear();
+    pausedUntil.clear();
+    syncWithJobs(useJobsStore.getState().jobs);
+  }
+};
+
+/** The "Try again" / "Allow location" button on the job screen. */
+export const retrySharing = async () => {
+  const { status } = useLiveShareStore.getState();
+  if (status === 'no_permission' || status === 'approximate') {
+    const answer = await askLocationPermission();
+    if (answer !== 'allowed') {
+      // The phone does not ask any more: only its settings can change it.
+      show(answer === 'approximate' ? 'approximate' : 'no_permission');
+      Linking.openSettings().catch(() => {});
+      return;
+    }
+  }
+  permissionDenied.clear();
+  pausedUntil.clear();
+  await stopSharing();
+  syncWithJobs(useJobsStore.getState().jobs);
+};
+
 let started = false;
 
 /**
@@ -502,6 +707,11 @@ export const startLiveTracking = () => {
   useJobsStore.subscribe((state, previous) => {
     if (state.jobs !== previous.jobs) {
       syncWithJobs(state.jobs);
+    }
+  });
+  AppState.addEventListener('change', state => {
+    if (state === 'active') {
+      checkPermissionAgain().catch(() => {});
     }
   });
   syncWithJobs(useJobsStore.getState().jobs);

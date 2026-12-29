@@ -60,6 +60,7 @@ export const ENDPOINTS = {
     paymentReceived: (id: string) => `/v1/driver/jobs/${id}/payment-received`,
     finishPreview: (id: string) => `/v1/driver/jobs/${id}/finish-preview`,
     live: (id: string) => `/v1/driver/jobs/${id}/live`,
+    route: (id: string) => `/v1/driver/jobs/${id}/route`,
     chat: (id: string) => `/v1/driver/jobs/${id}/chat`,
     chatRead: (id: string) => `/v1/driver/jobs/${id}/chat/read`,
     handOff: (id: string) => `/v1/driver/jobs/${id}/hand-off`,
