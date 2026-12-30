@@ -8,7 +8,8 @@ require Pod::Executable.execute_command('node', ['-p',
 platform :ios, min_ios_version_supported
 prepare_react_native_project!
 
-linkage = ENV['USE_FRAMEWORKS']
+# React Native Firebase (SPM) only links with dynamic frameworks: https://rnfirebase.io/ios-spm
+linkage = ENV['USE_FRAMEWORKS'] || 'dynamic'
 if linkage != nil
   Pod::UI.puts "Configuring Pod with #{linkage}ally linked Frameworks".green
   use_frameworks! :linkage => linkage.to_sym
@@ -30,5 +31,17 @@ target 'chauffeur' do
       :mac_catalyst_enabled => false,
       # :ccache_enabled => true
     )
+
+    # react-native-image-picker uses these frameworks but its podspec does not list them,
+    # so it fails to link as a dynamic framework.
+    installer.pods_project.targets.each do |target|
+      next unless target.name == 'react-native-image-picker'
+
+      target.build_configurations.each do |build_config|
+        flags = Array(build_config.build_settings['OTHER_LDFLAGS'] || '$(inherited)')
+        build_config.build_settings['OTHER_LDFLAGS'] =
+          flags + ['-framework', 'MobileCoreServices', '-framework', 'UniformTypeIdentifiers']
+      end
+    end
   end
 end
