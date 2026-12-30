@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { ReactNode, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import {
   clockIn,
@@ -27,6 +27,8 @@ const RouteMap = ({
   status,
   pickupAt,
   canDrive,
+  passenger,
+  contact,
 }: {
   jobId: string;
   pickup: Place;
@@ -37,6 +39,10 @@ const RouteMap = ({
   pickupAt: string;
   /** false: finished, cancelled, or someone else drives. */
   canDrive: boolean;
+  /** "Anna Lee · 2 passengers · 1 suitcase" */
+  passenger: string;
+  /** Message and call; `before` runs first (it closes the full screen). */
+  contact: (before: () => void) => ReactNode;
 }) => {
   const car = useLiveShareStore(state =>
     state.jobId === jobId ? state.position : null,
@@ -159,6 +165,24 @@ const RouteMap = ({
         info={info}
         carTitle="You"
         headingUp
+        renderFullInfo={close => (
+          <View style={styles.fullInfo}>
+            <Text style={styles.passenger} numberOfLines={1}>
+              {passenger}
+            </Text>
+            {target ? (
+              <Text style={styles.address} numberOfLines={2}>
+                {toPickup
+                  ? 'Pickup: '
+                  : nextStop
+                  ? `Stop ${stopsDone + 1}: `
+                  : 'Drop-off: '}
+                {target.address}
+              </Text>
+            ) : null}
+            {contact(close)}
+          </View>
+        )}
         turn={mapTurn}
         speed={
           canDrive && car && (toPickup || onBoard)
@@ -196,6 +220,14 @@ const RouteMap = ({
 const styles = StyleSheet.create({
   space: { marginTop: 12, marginBottom: 10 },
   footer: { padding: 12, gap: 8 },
+  fullInfo: { paddingHorizontal: 12, paddingTop: 12 },
+  passenger: { fontSize: 15.5, fontWeight: '700', color: COLORS.ink },
+  address: {
+    marginTop: 3,
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: COLORS.muted,
+  },
   error: { fontSize: 13, color: COLORS.error },
 });
 

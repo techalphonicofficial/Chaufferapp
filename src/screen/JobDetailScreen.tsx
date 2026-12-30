@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  ComponentRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   Animated,
   AppState,
@@ -668,6 +674,15 @@ const JobDetailScreen = ({
     }
   };
 
+  // The drive starts: the map is at the top, so show the top.
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const isOnTheWay = job?.status === 'on_the_way';
+  useEffect(() => {
+    if (isOnTheWay) {
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+    }
+  }, [isOnTheWay]);
+
   const openSheet = (next: Sheet) => {
     setSheetError('');
     setNote('');
@@ -729,7 +744,6 @@ const JobDetailScreen = ({
   const markShown = markAmount ?? inCar?.remaining ?? 0;
   const payShown = payAmount ?? preview?.remaining ?? 0;
 
-  /** Done, no-show or cancelled: no more calls or texts from here. */
   /** The drive is on and it is mine: map help, screen stays on. */
   const isDriving = Boolean(
     job &&
@@ -737,6 +751,7 @@ const JobDetailScreen = ({
       !job.bookingCancelled &&
       job.team?.mine !== false,
   );
+  /** Done, no-show or cancelled: no more calls or texts from here. */
   const isOver = job
     ? job.status === 'completed' ||
       job.status === 'no_show' ||
@@ -745,13 +760,132 @@ const JobDetailScreen = ({
     : false;
   const carDocuments = myCars.find(car => car.id === jobCarId)?.documents ?? [];
 
-  /** A team member's job: the Lead who gave it (never myself). */
   const chat =
     onOpenChat && job?.chat && (job.chat.open || job.chat.messages > 0)
       ? job.chat
       : null;
   // Calls and texts only while the job is still on.
   const canCall = Boolean(job?.passenger.phone) && !isOver;
+  /** Message and call side by side: on the passenger card and the full map. */
+  const renderContact = (before?: () => void) =>
+    chat || canCall ? (
+      <ButtonRow style={styles.contactRow}>
+        {chat ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            label={chat.open ? 'Message' : 'View messages'}
+            accessibilityLabel={`${
+              chat.open ? 'Message the passenger' : 'View messages'
+            }${chat.unread > 0 ? `, ${chat.unread} unread` : ''}`}
+            icon={
+              chat.unread > 0 ? (
+                <View style={styles.chatBadge}>
+                  <Text
+                    style={styles.chatBadgeText}
+                    maxFontSizeMultiplier={BUTTON_MAX_FONT_SCALE}
+                  >
+                    {chat.unread > 99 ? '99+' : chat.unread}
+                  </Text>
+                </View>
+              ) : (
+                <MessageIcon color={COLORS.brandDark} />
+              )
+            }
+            onPress={() => {
+              before?.();
+              onOpenChat?.();
+            }}
+          />
+        ) : canCall ? (
+          // No chat for this job: a text message instead.
+          <Button
+            size="sm"
+            variant="secondary"
+            label="Message"
+            accessibilityLabel="Text the passenger"
+            icon={<MessageIcon color={COLORS.brandDark} />}
+            onPress={() => textNumber(job?.passenger.phone)}
+          />
+        ) : null}
+        {canCall ? (
+          <Button
+            size="sm"
+            variant="dark"
+            label="Call"
+            accessibilityLabel="Call the passenger"
+            icon={<PhoneIcon color="#FFFFFF" />}
+            onPress={() => callNumber(job?.passenger.phone)}
+          />
+        ) : null}
+      </ButtonRow>
+    ) : null;
+  /** Map and places: at the top while driving, else below the passenger. */
+  const renderRoute = (shown: NonNullable<typeof job>) => (
+    <Card>
+      <Text style={styles.label}>ROUTE</Text>
+      {isDriving ? (
+        <>
+          {/* The phone must not lock while the map is needed. */}
+          <KeepAwake />
+          <LiveShareNotice jobId={shown.id} />
+        </>
+      ) : null}
+      <RouteMap
+        jobId={shown.id}
+        pickup={shown.pickup}
+        stops={shown.stops}
+        stopsDone={shown.stopsDone ?? 0}
+        canDrive={isDriving}
+        dropoff={shown.dropoff}
+        status={shown.status}
+        pickupAt={shown.pickupAt}
+        passenger={`${shown.passenger.name} · ${shown.passengers} passenger${
+          shown.passengers === 1 ? '' : 's'
+        }`}
+        contact={renderContact}
+      />
+      <PlaceRow
+        label="PICKUP"
+        address={shown.pickup.address}
+        onNavigate={() => openDirections(shown.pickup)}
+        kind="pickup"
+        joined={shown.stops.length > 0 || Boolean(shown.dropoff)}
+      />
+      {shown.flight ? (
+        <View style={styles.flight}>
+          <Text style={styles.flightText}>
+            Flight {shown.flight.airline ? `${shown.flight.airline} ` : ''}
+            {shown.flight.number}
+          </Text>
+        </View>
+      ) : null}
+      {shown.stops.map((stop, index) => (
+        <PlaceRow
+          key={`${stop.address}-${index}`}
+          label={`STOP ${index + 1}`}
+          address={stop.address}
+          onNavigate={() => openDirections(stop)}
+          kind="stop"
+          joined={index < shown.stops.length - 1 || Boolean(shown.dropoff)}
+        />
+      ))}
+      {shown.dropoff ? (
+        <PlaceRow
+          label="DROP-OFF"
+          address={shown.dropoff.address}
+          onNavigate={() => openDirections(shown.dropoff!)}
+          kind="dropoff"
+        />
+      ) : (
+        <Text style={styles.meta}>
+          Hourly hire{shown.hours ? ` · ${shown.hours} hours` : ''}: the
+          passenger tells you where to go.
+        </Text>
+      )}
+    </Card>
+  );
+  /** A team member's job: the Lead who gave it (never myself). */
   const lead =
     job?.team?.lead && job.team.lead.id !== myId ? job.team.lead : null;
 
@@ -764,6 +898,7 @@ const JobDetailScreen = ({
         onBack={onBack}
       />
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={[
           styles.content,
           wideColumn(18),
@@ -788,6 +923,7 @@ const JobDetailScreen = ({
 
         {job ? (
           <EnterView fromY={18} style={styles.sections}>
+            {isDriving ? renderRoute(job) : null}
             <View
               style={[
                 styles.hero,
@@ -970,55 +1106,7 @@ const JobDetailScreen = ({
                   The phone number shows after you accept.
                 </Text>
               ) : null}
-              {chat || canCall ? (
-                <ButtonRow style={styles.contactRow}>
-                  {chat ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      label={chat.open ? 'Message' : 'View messages'}
-                      accessibilityLabel={`${
-                        chat.open ? 'Message the passenger' : 'View messages'
-                      }${chat.unread > 0 ? `, ${chat.unread} unread` : ''}`}
-                      icon={
-                        chat.unread > 0 ? (
-                          <View style={styles.chatBadge}>
-                            <Text
-                              style={styles.chatBadgeText}
-                              maxFontSizeMultiplier={BUTTON_MAX_FONT_SCALE}
-                            >
-                              {chat.unread > 99 ? '99+' : chat.unread}
-                            </Text>
-                          </View>
-                        ) : (
-                          <MessageIcon color={COLORS.brandDark} />
-                        )
-                      }
-                      onPress={() => onOpenChat?.()}
-                    />
-                  ) : canCall ? (
-                    // No chat for this job: a text message instead.
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      label="Message"
-                      accessibilityLabel="Text the passenger"
-                      icon={<MessageIcon color={COLORS.brandDark} />}
-                      onPress={() => textNumber(job.passenger.phone)}
-                    />
-                  ) : null}
-                  {canCall ? (
-                    <Button
-                      size="sm"
-                      variant="dark"
-                      label="Call"
-                      accessibilityLabel="Call the passenger"
-                      icon={<PhoneIcon color="#FFFFFF" />}
-                      onPress={() => callNumber(job.passenger.phone)}
-                    />
-                  ) : null}
-                </ButtonRow>
-              ) : null}
+              {renderContact()}
               <View style={styles.tags}>
                 {job.meetGreet ? (
                   <StatusPill label="Meet & greet" tone="gold" />
@@ -1044,64 +1132,7 @@ const JobDetailScreen = ({
               ) : null}
             </Card>
 
-            <Card>
-              <Text style={styles.label}>ROUTE</Text>
-              {isDriving ? (
-                <>
-                  {/* The phone must not lock while the map is needed. */}
-                  <KeepAwake />
-                  <LiveShareNotice jobId={job.id} />
-                </>
-              ) : null}
-              <RouteMap
-                jobId={job.id}
-                pickup={job.pickup}
-                stops={job.stops}
-                stopsDone={job.stopsDone ?? 0}
-                canDrive={isDriving}
-                dropoff={job.dropoff}
-                status={job.status}
-                pickupAt={job.pickupAt}
-              />
-              <PlaceRow
-                label="PICKUP"
-                address={job.pickup.address}
-                onNavigate={() => openDirections(job.pickup)}
-                kind="pickup"
-                joined={job.stops.length > 0 || Boolean(job.dropoff)}
-              />
-              {job.flight ? (
-                <View style={styles.flight}>
-                  <Text style={styles.flightText}>
-                    Flight {job.flight.airline ? `${job.flight.airline} ` : ''}
-                    {job.flight.number}
-                  </Text>
-                </View>
-              ) : null}
-              {job.stops.map((stop, index) => (
-                <PlaceRow
-                  key={`${stop.address}-${index}`}
-                  label={`STOP ${index + 1}`}
-                  address={stop.address}
-                  onNavigate={() => openDirections(stop)}
-                  kind="stop"
-                  joined={index < job.stops.length - 1 || Boolean(job.dropoff)}
-                />
-              ))}
-              {job.dropoff ? (
-                <PlaceRow
-                  label="DROP-OFF"
-                  address={job.dropoff.address}
-                  onNavigate={() => openDirections(job.dropoff!)}
-                  kind="dropoff"
-                />
-              ) : (
-                <Text style={styles.meta}>
-                  Hourly hire{job.hours ? ` · ${job.hours} hours` : ''}: the
-                  passenger tells you where to go.
-                </Text>
-              )}
-            </Card>
+            {isDriving ? null : renderRoute(job)}
 
             {job.notes ? (
               <Card style={styles.noteCard}>

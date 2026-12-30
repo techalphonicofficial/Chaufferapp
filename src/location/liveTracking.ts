@@ -119,7 +119,9 @@ const configureGeolocation = () => {
   geoConfigured = true;
   Geolocation.setRNConfiguration({
     skipPermissionRequests: true,
-    authorizationLevel: 'whenInUse',
+    // iPhone: only "always" makes this library keep the position coming while
+    // another app (Google Maps) is in front. "While using" is enough as answer.
+    authorizationLevel: 'always',
     enableBackgroundLocationUpdates: true,
     locationProvider: 'auto',
   });
@@ -129,6 +131,23 @@ const PERMISSION_REASON =
   'Your passenger sees your car on a map while you drive to them and during the ride.';
 
 type LocationAnswer = 'allowed' | 'approximate' | 'denied';
+
+/** iPhone: the question was asked since the app started. */
+let askedOnIos = false;
+
+/**
+ * The iPhone answers requestAuthorization only when the permission changes: a
+ * second trip would wait for ever. So the second time a position is asked for,
+ * which fails at once with code 1 when location is not allowed.
+ */
+const isAllowedOnIos = () =>
+  new Promise<LocationAnswer>(resolve =>
+    Geolocation.getCurrentPosition(
+      () => resolve('allowed'),
+      err => resolve(err?.code === 1 ? 'denied' : 'allowed'),
+      { enableHighAccuracy: false, timeout: 3000, maximumAge: 600000 },
+    ),
+  );
 
 /** Asks for location with a clear reason. */
 const askLocationPermission = async (): Promise<LocationAnswer> => {
@@ -156,6 +175,10 @@ const askLocationPermission = async (): Promise<LocationAnswer> => {
     }
     return result[coarse] === granted ? 'approximate' : 'denied';
   }
+  if (askedOnIos) {
+    return isAllowedOnIos();
+  }
+  askedOnIos = true;
   return new Promise(resolve => {
     Geolocation.requestAuthorization(
       () => resolve('allowed'),
@@ -385,7 +408,8 @@ const startGps = (s: Session) => {
     maximumAge: 10000,
   });
   // Indoors the first exact position can take minutes: begin with a rough one.
-  if (!s.lastFix) {
+  // Not on the iPhone: there this call ends the watch, and the car stands still.
+  if (!s.lastFix && Platform.OS === 'android') {
     Geolocation.getCurrentPosition(
       fix => {
         if (!s.lastFix) {

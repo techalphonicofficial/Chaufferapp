@@ -161,3 +161,31 @@ test('location refused first, allowed later with the button', async () => {
   await flush();
   expect(share().status).toBe('waiting_gps');
 });
+
+test('iPhone: the second trip shares too, and nothing ends the watch', async () => {
+  Object.defineProperty(Platform, 'OS', { get: () => 'ios' });
+  const ask = Geolocation.requestAuthorization as jest.Mock;
+  const once = Geolocation.getCurrentPosition as jest.Mock;
+  // Like the real one: it answers only when the permission changes.
+  ask.mockImplementationOnce((ok: () => void) => ok());
+  once.mockImplementation((ok: (value: unknown) => void) =>
+    ok(fix(28.6, 77.36)),
+  );
+  useJob(job);
+  await flush();
+  expect(watch).toHaveBeenCalledTimes(1);
+  expect(once).not.toHaveBeenCalled();
+  useJob({ ...job, id: 'j2' });
+  await flush();
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(watch).toHaveBeenCalledTimes(2);
+  // Only to look at the permission, before the watch starts.
+  expect(once).toHaveBeenCalledTimes(1);
+  expect(once.mock.invocationCallOrder[0]).toBeLessThan(
+    watch.mock.invocationCallOrder[1],
+  );
+  lastWatch()[0](fix(28.61, 77.36));
+  await flush();
+  expect(share()).toMatchObject({ jobId: 'j2', status: 'sharing' });
+  Object.defineProperty(Platform, 'OS', { get: () => 'android' });
+});
