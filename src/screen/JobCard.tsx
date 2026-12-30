@@ -12,6 +12,7 @@ import {
   RouteView,
   StatusPill,
 } from './parts';
+import { meetGreetOf } from './MeetGreetCard';
 import { COLORS, EnterView, PressScale } from './ui';
 
 /** A job in a list: when, where, status and the money to collect. */
@@ -67,6 +68,10 @@ const JobCard = ({
           {job.legs > 1 ? ` · Leg ${job.leg} of ${job.legs}` : ''}
           {job.airportPickup ? ' · Airport' : ''}
         </Text>
+
+        {meetGreetOf(job) ? (
+          <Text style={styles.meetGreet}>★ Meet &amp; Greet</Text>
+        ) : null}
 
         {driver || fromLead ? (
           <Text style={styles.team} numberOfLines={1}>
@@ -149,6 +154,19 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     marginTop: 6,
     marginBottom: 14,
+  },
+  meetGreet: {
+    alignSelf: 'flex-start',
+    marginTop: -4,
+    marginBottom: 12,
+    borderRadius: 8,
+    overflow: 'hidden',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: COLORS.goldLight,
+    backgroundColor: COLORS.brand,
   },
   team: {
     fontSize: 13,
