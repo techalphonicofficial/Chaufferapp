@@ -39,6 +39,7 @@ import {
   useDocumentsStore,
   useJobsStore,
 } from '../store';
+import MeetGreetCard, { meetGreetOf } from './MeetGreetCard';
 import { InCarCard, MethodChoice, onlyMethod, PaidTripCard } from './collect';
 import { CarPhotoStrip } from './DocumentParts';
 import HandOffSheet from './HandOffSheet';
@@ -842,7 +843,7 @@ const JobDetailScreen = ({
         pickupAt={shown.pickupAt}
         passenger={`${shown.passenger.name} · ${shown.passengers} passenger${
           shown.passengers === 1 ? '' : 's'
-        }`}
+        }${meetGreetOf(shown) ? ' · Meet & Greet' : ''}`}
         contact={renderContact}
       />
       <PlaceRow
@@ -889,6 +890,13 @@ const JobDetailScreen = ({
   const lead =
     job?.team?.lead && job.team.lead.id !== myId ? job.team.lead : null;
 
+  // Until the passenger is in the car; after that the tag is enough.
+  const showMeetGreet =
+    job !== null &&
+    !isOver &&
+    job.status !== 'on_board' &&
+    meetGreetOf(job) !== null;
+
   return (
     <View style={styles.root}>
       <StatusBar barStyle="light-content" />
@@ -924,6 +932,7 @@ const JobDetailScreen = ({
         {job ? (
           <EnterView fromY={18} style={styles.sections}>
             {isDriving ? renderRoute(job) : null}
+            {showMeetGreet ? <MeetGreetCard job={job} /> : null}
             <View
               style={[
                 styles.hero,
@@ -1108,7 +1117,7 @@ const JobDetailScreen = ({
               ) : null}
               {renderContact()}
               <View style={styles.tags}>
-                {job.meetGreet ? (
+                {meetGreetOf(job) ? (
                   <StatusPill label="Meet & greet" tone="gold" />
                 ) : null}
                 {job.airportPickup ? (
@@ -1124,7 +1133,7 @@ const JobDetailScreen = ({
                   />
                 ))}
               </View>
-              {job.nameSign ? (
+              {job.nameSign && !showMeetGreet ? (
                 <View style={styles.sign}>
                   <Text style={styles.label}>NAME SIGN</Text>
                   <Text style={styles.signText}>{job.nameSign}</Text>
